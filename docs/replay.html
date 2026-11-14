@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>M5Atom 走行リプレイ(シミュレーション)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.0/dist/maplibre-gl.css">
+<style>
+  :root{--bg:#0f172a;--panel:#111c33;--card:#17233f;--bd:#27375c;--tx:#e6edf8;--mut:#8ea0c4;--ac:#38bdf8;--ok:#34d399;--warn:#fbbf24;--bad:#f87171}
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;font:13px/1.4 -apple-system,"Hiragino Sans",sans-serif;background:var(--bg);color:var(--tx);display:flex;flex-direction:column}
+  header{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;background:var(--panel);border-bottom:1px solid var(--bd)}
+  header h1{font-size:14px;margin:0 10px 0 2px;white-space:nowrap}
+  button,select{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:5px 10px;cursor:pointer}
+  button.pri{background:#0ea5e9;border-color:#0ea5e9;color:#fff;font-weight:600}
+  button:disabled{opacity:.4;cursor:default}
+  label{display:inline-flex;gap:4px;align-items:center;color:var(--mut)}
+  a.lnk{color:var(--ac);text-decoration:none;margin-left:auto}
+  #fname{color:var(--mut);font-size:12px}
+  main{flex:1;min-height:0;display:grid;grid-template-columns:1fr 380px;grid-template-rows:1fr 200px;gap:8px;padding:8px}
+  #mapWrap{grid-row:1;grid-column:1;position:relative;min-height:0;border:1px solid var(--bd);border-radius:8px;overflow:hidden}
+  #map{position:absolute;inset:0}
+  #tlWrap{grid-row:2;grid-column:1;position:relative;background:var(--panel);border:1px solid var(--bd);border-radius:8px;min-height:0}
+  #tl{width:100%;height:100%;display:block;touch-action:none;cursor:pointer}
+  #side{grid-row:1/3;grid-column:2;display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto}
+  .card{background:var(--panel);border:1px solid var(--bd);border-radius:8px;padding:8px}
+  .card h3{margin:0 0 6px;font-size:12px;color:var(--mut);font-weight:600}
+  .badges{display:flex;flex-wrap:wrap;gap:6px}
+  .badge{padding:3px 10px;border-radius:12px;font-weight:700;background:#233252;color:var(--mut)}
+  .badge.walk{background:#7c3aed;color:#fff}.badge.stop{background:#475569;color:#fff}.badge.drive{background:#0ea5e9;color:#fff}
+  .badge.acc{background:#16a34a;color:#fff}.badge.brk{background:#dc2626;color:#fff}.badge.cru{background:#233252;color:#cbd5e1}
+  .badge.turn{background:#d97706;color:#fff}
+  #clock{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+  canvas.hud{width:100%;display:block;background:#0b1328;border-radius:6px}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .kv{display:flex;justify-content:space-between;border-bottom:1px dotted var(--bd);padding:2px 0;font-variant-numeric:tabular-nums}
+  .kv b{color:var(--tx)} .kv span{color:var(--mut)}
+  .susp{display:flex;gap:8px}
+  .susp div{flex:1;text-align:center;color:var(--mut);font-size:11px}
+  .susp svg{width:100%;height:70px;background:#0b1328;border-radius:6px}
+  #drop{position:absolute;inset:0;z-index:2000;display:flex;align-items:center;justify-content:center;background:rgba(8,13,28,.88);color:#cbd5e1;font-size:16px;text-align:center;line-height:1.8;padding:20px}
+  #drop.hide{display:none}
+  .mk{width:36px;height:36px;position:relative}
+  .rot{position:absolute;inset:0;transition:none}
+  .rot svg{width:36px;height:36px;filter:drop-shadow(0 1px 3px rgba(0,0,0,.6))}
+  .ped{position:absolute;inset:0;font-size:24px;line-height:36px;text-align:center;display:none}
+  .mk.walk .rot svg{display:none}.mk.walk .ped{display:block}
+  .mk.walk .rot{transform:none!important}
+  .evpin{background:#f97316;color:#fff;border-radius:50%;width:22px;height:22px;line-height:18px;text-align:center;font-weight:700;font-size:12px;border:2px solid #fff;box-shadow:0 0 3px rgba(0,0,0,.5)}
+  .leaflet-container{background:#0b1328}
+  @media (max-width:800px){
+    body{height:auto;min-height:100dvh}
+    header{position:sticky;top:0;z-index:3000}
+    main{display:flex;flex-direction:column;padding:6px;gap:6px}
+    #mapWrap{flex:none;height:46dvh}
+    #tlWrap{flex:none;height:170px}
+    #side{overflow:visible}
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>🚗 走行リプレイ</h1>
+  <button id="btnLoad" class="pri">ログ読込</button>
+  <button id="btnPlay" disabled>▶ 再生</button>
+  <label>速度 <select id="rate">
+    <option value="1">×1</option><option value="2">×2</option><option value="5">×5</option>
+    <option value="10" selected>×10</option><option value="20">×20</option><option value="50">×50</option>
+  </select></label>
+  <button id="btnBack" disabled title="10秒戻る">⏪ 10s</button>
+  <button id="btnFwd" disabled title="10秒進む">10s ⏩</button>
+  <button id="btnDrive" disabled title="車に乗って走り出す少し前へ">🚗 走行開始へ</button>
+  <label><input type="checkbox" id="follow" checked> 地図を追従</label>
+  <span id="fname"></span>
+  <a class="lnk" href="index.html">← ライブビューアへ</a>
+  <input type="file" id="file" hidden>
+</header>
+<main>
+  <div id="mapWrap">
+    <div id="map"></div>
+    <div id="drop">M5Atom のログ(.log)をここにドロップ<br>または右上の「ログ読込」を押してください<br><span style="font-size:12px;color:#8ea0c4">SDカードのログ / ビューアで取得したログが使えます</span></div>
+  </div>
+  <div id="tlWrap"><canvas id="tl"></canvas></div>
+  <div id="side">
+    <div class="card">
+      <div id="clock">--:--:--</div>
+      <div class="small" id="elapsed" style="color:var(--mut)">経過 --</div>
+      <div class="badges" style="margin-top:6px">
+        <span class="badge" id="bPhase">--</span><span class="badge" id="bMove">--</span><span class="badge" id="bTurn">--</span>
+      </div>
+    </div>
+    <div class="card"><h3>走行シミュレーション(進行方向が上)</h3><canvas id="sim" class="hud" width="720" height="560"></canvas></div>
+    <div class="two">
+      <div class="card"><h3>速度</h3><canvas id="gauge" class="hud" width="360" height="300"></canvas></div>
+      <div class="card"><h3>Gメーター(車の加速度の向き)</h3><canvas id="gm" class="hud" width="360" height="300"></canvas></div>
+    </div>
+    <div class="card"><h3>車体の姿勢(イメージ・実際より誇張)</h3>
+      <div class="susp">
+        <div><svg id="svRoll" viewBox="0 0 120 70"></svg>ロール(後ろから)</div>
+        <div><svg id="svPitch" viewBox="0 0 120 70"></svg>ピッチ(横から)</div>
+      </div>
+    </div>
+    <div class="card"><h3>数値</h3>
+      <div class="kv"><span>速度</span><b id="vSpd">--</b></div>
+      <div class="kv"><span>前後G(加速+/減速−)</span><b id="vLon">--</b></div>
+      <div class="kv"><span>横G(左+/右−)</span><b id="vLat">--</b></div>
+      <div class="kv"><span>ヨーレート(左+)</span><b id="vYaw">--</b></div>
+      <div class="kv"><span>路面振動(上下加速度の揺れ)</span><b id="vVib">--</b></div>
+      <div class="kv"><span>方位</span><b id="vHead">--</b></div>
+    </div>
+    <div class="card"><h3>走行サマリー</h3><div id="summary" style="color:var(--mut)">ログを読み込むと表示されます</div></div>
+    <div class="card" id="evCard" style="display:none"><h3>イベント(ボタン押下)</h3><div id="evList"></div></div>
+  </div>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/maplibre-gl@5.6.0/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const G0=9.80665, DT=0.1;                 // 1G[m/s^2], 再生用の時間刻み[s]
+const PHASE=["徒歩・携帯","停車(車内)","走行(車内)"];
+let D=null, tcur=0, playing=false, lastTs=0, follow=true;
+
+/* ================= ログ解析 ================= */
+function parseLog(text){
+  const G=[],I=[],E=[];
+  for(const line of text.split(/\r?\n/)){
+    if(!line||line[0]==="#")continue;
+    const p=line.split(",");
+    if(p[0]==="G"&&p.length>=8){
+      const lat=+p[2],lon=+p[3];
+      if(!isFinite(lat)||!isFinite(lon)||(lat===0&&lon===0))continue;
+      G.push({t:+p[1],lat,lon,spd:+p[4],course:+p[5],sats:+p[6],hdop:+p[7],utc:p[8]||""});
+    }else if(p[0]==="I"&&p.length>=8){
+      I.push({t:+p[1],a:[+p[2],+p[3],+p[4]],w:[+p[5],+p[6],+p[7]]});
+    }else if(p[0]==="E"&&p.length>=3){E.push({t:+p[1],n:+p[2]});}
+  }
+  const by=(a,b)=>a.t-b.t;G.sort(by);I.sort(by);E.sort(by);
+  return {G,I,E};
+}
+function distM(a,b){const r=Math.PI/180,R=6371000,dl=(b.lat-a.lat)*r,dn=(b.lon-a.lon)*r;
+  const x=Math.sin(dl/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(x));}
+function boxSmooth(arr,half){           // 移動平均(端は範囲を縮めて処理)
+  const n=arr.length,out=new Float64Array(n),ps=new Float64Array(n+1);
+  for(let i=0;i<n;i++)ps[i+1]=ps[i]+arr[i];
+  for(let i=0;i<n;i++){const a=Math.max(0,i-half),b=Math.min(n-1,i+half);out[i]=(ps[b+1]-ps[a])/(b-a+1);}
+  return out;
+}
+function lowerBound(arr,x){let lo=0,hi=arr.length;while(lo<hi){const m=(lo+hi)>>1;if(arr[m]<x)lo=m+1;else hi=m;}return lo;}
+function interp(tx,ty,t){                // 線形補間
+  const n=tx.length;if(t<=tx[0])return ty[0];if(t>=tx[n-1])return ty[n-1];
+  const k=lowerBound(tx,t);const t0=tx[k-1],t1=tx[k];return ty[k-1]+(ty[k]-ty[k-1])*((t-t0)/(t1-t0||1));
+}
+
+function build(raw){
+  const {G,I,E}=raw;
+  if(G.length<2)throw new Error("GPSデータが2点未満です");
+  const t0=Math.min(G[0].t,I.length?I[0].t:Infinity);
+  const t1=Math.max(G[G.length-1].t,I.length?I[I.length-1].t:-Infinity);
+  const dur=(t1-t0)/1000, N=Math.floor(dur/DT)+1;
+
+  // --- GPS: 停止中のゆらぎ除去、速度、方位
+  const STILL=0.3;
+  const g=G.map(x=>({...x}));
+  for(let k=1;k<g.length;k++){
+    if(g[k].spd<STILL&&distM(g[k-1],g[k])<8){g[k].lat=g[k-1].lat;g[k].lon=g[k-1].lon;}
+    if(g[k].spd<STILL)g[k].spd=0;
+  }
+  const gt=Float64Array.from(g,x=>(x.t-t0)/1000);
+  const glat=Float64Array.from(g,x=>x.lat),glon=Float64Array.from(g,x=>x.lon),gv=Float64Array.from(g,x=>x.spd);
+  // 方位: 4km/h以上のGPS方位を採用(巻き戻し処理)、低速時は直前値を保持
+  const gh=new Float64Array(g.length);let prev=null,firstValid=-1;
+  for(let k=0;k<g.length;k++){
+    if(g[k].spd>=4){
+      let a=g[k].course;
+      if(prev!==null){while(a-prev>180)a-=360;while(a-prev<-180)a+=360;}
+      prev=a;gh[k]=a;if(firstValid<0)firstValid=k;
+    }else gh[k]=prev===null?NaN:prev;
+  }
+  for(let k=0;k<g.length;k++)if(isNaN(gh[k]))gh[k]=firstValid>=0?gh[firstValid]:0;
+
+  // --- 時間グリッド(0.1s)へ
+  const T=new Float64Array(N);for(let i=0;i<N;i++)T[i]=i*DT;
+  let lat=new Float64Array(N),lon=new Float64Array(N),v=new Float64Array(N),hd=new Float64Array(N);
+  for(let i=0;i<N;i++){lat[i]=interp(gt,glat,T[i]);lon[i]=interp(gt,glon,T[i]);v[i]=interp(gt,gv,T[i]);hd[i]=interp(gt,gh,T[i]);}
+  hd=boxSmooth(hd,10);
+  const lat0=lat[0],lon0=lon[0],kE=Math.cos(lat0*Math.PI/180)*111320,kN=110574;
+  const X=new Float64Array(N),Y=new Float64Array(N);   // 東/北[m]
+  for(let i=0;i<N;i++){X[i]=(lon[i]-lon0)*kE;Y[i]=(lat[i]-lat0)*kN;}
+
+  // --- IMU
+  const nI=I.length, hasImu=nI>200;
+  const ti=Float64Array.from(I,s=>(s.t-t0)/1000);
+  let mounted=new Uint8Array(N);                      // 1=車に固定されている(ジャイロが静か)
+  let gUp=null, gyroStd=new Float64Array(N), vibr=new Float64Array(N), omega=new Float64Array(N);
+  if(hasImu){
+    const P=[0,1,2].map(()=>new Float64Array(nI+1)),Q=[0,1,2].map(()=>new Float64Array(nI+1));
+    for(let i=0;i<nI;i++)for(let c=0;c<3;c++){const w=I[i].w[c];P[c][i+1]=P[c][i]+w;Q[c][i+1]=Q[c][i]+w*w;}
+    for(let i=0;i<N;i++){
+      const a=lowerBound(ti,T[i]-1.5),b=lowerBound(ti,T[i]+1.5),n=b-a;
+      if(n<5){gyroStd[i]=99;continue;}
+      let s=0;for(let c=0;c<3;c++){const m=(P[c][b]-P[c][a])/n;s+=Math.max(0,(Q[c][b]-Q[c][a])/n-m*m);}
+      gyroStd[i]=Math.sqrt(s);
+    }
+    for(let i=0;i<N;i++)mounted[i]=gyroStd[i]<10?1:0;
+  }
+  // --- 状態(徒歩/停車/走行)
+  let phase=new Uint8Array(N);
+  for(let i=0;i<N;i++){
+    if(hasImu)phase[i]=!mounted[i]?0:(v[i]<0.5?1:2);
+    else phase[i]=v[i]<0.5?1:(v[i]>=8?2:0);
+  }
+  {  // 3秒の多数決で細かい切替を除去
+    const out=new Uint8Array(N),h=15;
+    for(let i=0;i<N;i++){const c=[0,0,0];for(let j=Math.max(0,i-h);j<=Math.min(N-1,i+h);j++)c[phase[j]]++;
+      out[i]=c[phase[i]]>=Math.max(c[0],c[1],c[2])?phase[i]:c.indexOf(Math.max(c[0],c[1],c[2]));}
+    phase=out;
+  }
+  // --- 車に固定されている間の重力方向(=上方向)を推定
+  let latOK=false;
+  if(hasImu){
+    const sum=[0,0,0];let cnt=0;
+    for(let k=0;k<nI;k++){const c=Math.min(N-1,Math.max(0,Math.floor(ti[k]/DT)));
+      if(phase[c]===2&&v[c]>8){for(let q=0;q<3;q++)sum[q]+=I[k].a[q];cnt++;}}
+    if(cnt<100){for(let k=0;k<nI;k++){const c=Math.min(N-1,Math.max(0,Math.floor(ti[k]/DT)));
+      if(phase[c]>=1){for(let q=0;q<3;q++)sum[q]+=I[k].a[q];cnt++;}}}
+    if(cnt>=100){const nrm=Math.hypot(...sum);if(nrm>0){gUp=sum.map(x=>x/nrm);latOK=true;}}
+  }
+  if(latOK){
+    const yaw=new Float64Array(nI),vert=new Float64Array(nI);
+    for(let k=0;k<nI;k++){const w=I[k].w,a=I[k].a;
+      yaw[k]=w[0]*gUp[0]+w[1]*gUp[1]+w[2]*gUp[2];vert[k]=a[0]*gUp[0]+a[1]*gUp[1]+a[2]*gUp[2];}
+    const PY=new Float64Array(nI+1),PV=new Float64Array(nI+1),QV=new Float64Array(nI+1);
+    for(let k=0;k<nI;k++){PY[k+1]=PY[k]+yaw[k];PV[k+1]=PV[k]+vert[k];QV[k+1]=QV[k]+vert[k]*vert[k];}
+    for(let i=0;i<N;i++){
+      const a=lowerBound(ti,T[i]-0.25),b=lowerBound(ti,T[i]+0.25),n=b-a;
+      if(n<3)continue;
+      omega[i]=(PY[b]-PY[a])/n;                                   // [deg/s] 左旋回が正
+      const m=(PV[b]-PV[a])/n;vibr[i]=Math.sqrt(Math.max(0,(QV[b]-QV[a])/n-m*m));
+    }
+  }
+  // --- 前後G(GPS速度の微分)・横G(速度×ヨーレート)
+  const vs=boxSmooth(v,5);                                        // 1秒平滑
+  let lon_g=new Float64Array(N);
+  for(let i=0;i<N;i++){const a=Math.max(0,i-5),b=Math.min(N-1,i+5);lon_g[i]=(vs[b]-vs[a])/3.6/((b-a)*DT)/G0;}
+  lon_g=boxSmooth(lon_g,2);
+  let lat_g=new Float64Array(N);
+  if(latOK){for(let i=0;i<N;i++)lat_g[i]=(v[i]/3.6)*(omega[i]*Math.PI/180)/G0;lat_g=boxSmooth(lat_g,2);}
+  // 走行以外ではG系を0にする
+  for(let i=0;i<N;i++)if(phase[i]!==2){lon_g[i]=0;lat_g[i]=0;}
+
+  // --- 時刻(JST): GPSのUTCから
+  let clockAnchor=null;
+  for(let k=0;k<g.length;k++){const u=g[k].utc;if(/^\d{12}$/.test(u)){
+    clockAnchor={tRel:gt[k],ms:Date.UTC(2000+ +u.slice(0,2),+u.slice(2,4)-1,+u.slice(4,6),+u.slice(6,8),+u.slice(8,10),+u.slice(10,12))};break;}}
+
+  // --- サマリー(走行中のみ)
+  let driveT=0,dist=0,vmax=0,aMax=0,aMin=0,lMax=0,stops=0,movingT=0,vsum=0,firstDrive=-1,lastDrive=-1,wasMoving=false;
+  for(let i=0;i<N;i++){
+    if(phase[i]===2){
+      driveT+=DT;dist+=v[i]/3.6*DT;vmax=Math.max(vmax,v[i]);aMax=Math.max(aMax,lon_g[i]);aMin=Math.min(aMin,lon_g[i]);
+      lMax=Math.max(lMax,Math.abs(lat_g[i]));if(v[i]>=5){movingT+=DT;vsum+=v[i]*DT;}
+      if(firstDrive<0)firstDrive=i;lastDrive=i;
+    }
+    const mv=phase[i]===2&&v[i]>=3;if(wasMoving&&!mv&&phase[i]>=1&&v[i]<0.5)stops++;wasMoving=mv;
+  }
+  // 車に乗り込んで最初に動き出す時刻(速度5km/h超が最初に続く点)
+  let driveStart=-1;for(let i=0;i<N;i++){if(phase[i]===2&&v[i]>=5){driveStart=i;break;}}
+  const vmaxAll=Math.max(60,Math.ceil(Math.max(...gv)/20)*20);
+  // イベント
+  const ev=E.map(e=>({n:e.n,t:(e.t-t0)/1000}));
+  return {t0,dur,N,T,lat,lon,v,hd,X,Y,phase,lon_g,lat_g,omega,vibr,gyroStd,latOK,clockAnchor,
+    gps:{t:gt,lat:glat,lon:glon,v:gv},ev,vmaxAll,hasImu,
+    sum:{driveT,dist,vmax,aMax,aMin,lMax,stops,avgMoving:movingT>0?vsum/movingT:0,driveStart,firstDrive,lastDrive},
+    count:{g:G.length,i:I.length}};
+}
+
+/* ================= 地図 ================= */
+const map=L.map("map",{preferCanvas:true,zoomControl:true}).setView([35.17,136.9],12);
+const OFM="https://tiles.openfreemap.org/styles/";
+const bases={};
+try{bases["標準(Liberty)"]=L.maplibreGL({style:OFM+"liberty",attribution:"© OpenFreeMap © OpenMapTiles Data from OpenStreetMap"});
+    bases["淡色(Positron)"]=L.maplibreGL({style:OFM+"positron",attribution:"© OpenFreeMap © OpenMapTiles Data from OpenStreetMap"});}catch(e){console.warn("vector map unavailable",e);}
+bases["航空写真(Esri)"]=L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",{maxZoom:19,attribution:"Tiles © Esri"});
+bases["地理院 標準"]=L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png",{maxZoom:18,attribution:"地理院タイル"});
+bases[Object.keys(bases)[0]].addTo(map);
+L.control.layers(bases).addTo(map);
+const routeLayer=L.layerGroup().addTo(map), evLayer=L.layerGroup().addTo(map);
+let trail=null, marker=null, mkEl=null;
+const carSvg=`<svg viewBox="0 0 36 36"><g><rect x="9" y="2" width="18" height="32" rx="7" fill="#38bdf8" stroke="#fff" stroke-width="1.5"/>
+<rect x="11.5" y="8" width="13" height="7" rx="2" fill="#0b1328" opacity=".85"/><rect x="11.5" y="23" width="13" height="5" rx="2" fill="#0b1328" opacity=".6"/>
+<rect x="10.5" y="3" width="4" height="2.6" rx="1" fill="#fde68a"/><rect x="21.5" y="3" width="4" height="2.6" rx="1" fill="#fde68a"/>
+<rect class="bl" x="10.5" y="30.4" width="5" height="2.6" rx="1" fill="#7f1d1d"/><rect class="br" x="20.5" y="30.4" width="5" height="2.6" rx="1" fill="#7f1d1d"/></g></svg>`;
+function speedColor(kmh,vmax){const h=240-240*Math.min(1,kmh/Math.max(10,vmax));return `hsl(${h},85%,50%)`;}
+function drawRoute(){
+  routeLayer.clearLayers();evLayer.clearLayers();
+  const gp=D.gps;let prev=null;
+  for(let k=0;k<gp.t.length;k++){
+    const ll=[gp.lat[k],gp.lon[k]];
+    if(prev)L.polyline([prev,ll],{color:speedColor(gp.v[k],D.vmaxAll),weight:5,opacity:.55}).addTo(routeLayer);
+    prev=ll;
+  }
+  if(trail)map.removeLayer(trail);
+  trail=L.polyline([],{color:"#ffffff",weight:2,opacity:.95}).addTo(map);
+  if(marker)map.removeLayer(marker);
+  marker=L.marker([D.lat[0],D.lon[0]],{icon:L.divIcon({className:"",html:`<div class="mk"><div class="rot">${carSvg}</div><div class="ped">🚶</div></div>`,iconSize:[36,36],iconAnchor:[18,18]}),zIndexOffset:1000}).addTo(map);
+  mkEl=marker.getElement().querySelector(".mk");
+  for(const e of D.ev){const i=Math.min(D.N-1,Math.round(e.t/DT));
+    L.marker([D.lat[i],D.lon[i]],{icon:L.divIcon({className:"",html:`<div class="evpin">${e.n}</div>`,iconSize:[22,22],iconAnchor:[11,11]})}).addTo(evLayer).on("click",()=>seek(e.t));}
+  const b=L.latLngBounds(D.lat.length?[[Math.min(...D.gps.lat),Math.min(...D.gps.lon)],[Math.max(...D.gps.lat),Math.max(...D.gps.lon)]]:[]);
+  map.invalidateSize();map.fitBounds(b.pad(0.15),{animate:false,maxZoom:18});
+}
+
+/* ================= 補間ヘルパ(再生用) ================= */
+function at(arr,t){const x=Math.max(0,Math.min(D.N-1,t/DT)),i=Math.floor(x),f=x-i,j=Math.min(D.N-1,i+1);return arr[i]+(arr[j]-arr[i])*f;}
+function jst(t){
+  if(!D.clockAnchor)return "--:--:--";
+  const ms=D.clockAnchor.ms+(t-D.clockAnchor.tRel)*1000+9*3600*1000;
+  const d=new Date(ms);return d.toISOString().slice(11,19);
+}
+const fmt=(s)=>{s=Math.max(0,s);const m=Math.floor(s/60),r=Math.floor(s%60);return String(m).padStart(2,"0")+":"+String(r).padStart(2,"0");};
+
+/* ================= 描画: シミュレーション ================= */
+const sim=$("sim"),sctx=sim.getContext("2d");
+let simScale=8;
+function drawSim(t){
+  const W=sim.width,H=sim.height,ctx=sctx;
+  const i=Math.min(D.N-1,Math.round(t/DT));
+  const v=at(D.v,t),th=at(D.hd,t)*Math.PI/180,ph=D.phase[i];
+  const target=Math.max(2.2,Math.min(11,26/Math.max(1,v/3.6)*1.0));       // 速いほど広い範囲を表示
+  simScale+=(target-simScale)*0.08;const s=simScale;
+  const px=at(D.X,t),py=at(D.Y,t),cx=W/2,cy=H*0.68;
+  ctx.fillStyle="#0b1328";ctx.fillRect(0,0,W,H);
+  ctx.save();ctx.translate(cx,cy);ctx.rotate(-th);ctx.translate(-px*s,py*s);
+  // グリッド(10m)
+  const R=Math.hypot(W,H)/s,g=10,x0=Math.floor((px-R)/g)*g,x1=px+R,y0=Math.floor((py-R)/g)*g,y1=py+R;
+  ctx.lineWidth=1/s*1.2;ctx.strokeStyle="#1b2a4d";ctx.beginPath();
+  for(let x=x0;x<=x1;x+=g){ctx.moveTo(x*s,-y0*s);ctx.lineTo(x*s,-y1*s);}
+  for(let y=y0;y<=y1;y+=g){ctx.moveTo(x0*s,-y*s);ctx.lineTo(x1*s,-y*s);}
+  ctx.lineWidth=1;ctx.stroke();
+  // 走行ライン(先の8秒=薄く、過去12秒=ブレーキ中は赤)
+  const iA=Math.max(0,i-120),iB=Math.min(D.N-1,i+80);
+  ctx.lineCap="round";ctx.lineJoin="round";
+  ctx.strokeStyle="rgba(148,163,184,.35)";ctx.lineWidth=5;ctx.setLineDash([10,10]);ctx.beginPath();
+  ctx.moveTo(D.X[i]*s,-D.Y[i]*s);for(let k=i;k<=iB;k+=2)ctx.lineTo(D.X[k]*s,-D.Y[k]*s);ctx.stroke();ctx.setLineDash([]);
+  for(let k=iA+1;k<=i;k++){
+    const brake=D.lon_g[k]<-0.08,acc=D.lon_g[k]>0.06;
+    ctx.strokeStyle=brake?"#f87171":acc?"#34d399":"#38bdf8";ctx.lineWidth=brake?7:5;
+    ctx.globalAlpha=0.25+0.75*((k-iA)/(i-iA+1));
+    ctx.beginPath();ctx.moveTo(D.X[k-1]*s,-D.Y[k-1]*s);ctx.lineTo(D.X[k]*s,-D.Y[k]*s);ctx.stroke();
+  }
+  ctx.globalAlpha=1;
+  ctx.restore();
+  // 自車(画面固定)
+  ctx.save();ctx.translate(cx,cy);
+  if(ph===0){  // 徒歩・携帯
+    ctx.fillStyle="#a78bfa";ctx.beginPath();ctx.arc(0,0,13,0,7);ctx.fill();ctx.strokeStyle="#fff";ctx.lineWidth=2;ctx.stroke();
+    ctx.fillStyle="#fff";ctx.beginPath();ctx.moveTo(0,-26);ctx.lineTo(8,-13);ctx.lineTo(-8,-13);ctx.closePath();ctx.fill();
+    ctx.font="22px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText("🚶",0,1);
+  }else{
+    const brake=D.lon_g[i]<-0.08||(ph===1&&false);
+    const bw=34,bh=74;
+    // ロール(横G)に合わせて少し傾ける誇張表現
+    ctx.rotate(Math.max(-0.12,Math.min(0.12,at(D.lat_g,t)*0.0)));
+    ctx.fillStyle="rgba(0,0,0,.35)";ctx.beginPath();ctx.roundRect(-bw/2+3,-bh/2+4,bw,bh,12);ctx.fill();
+    ctx.fillStyle="#38bdf8";ctx.strokeStyle="#fff";ctx.lineWidth=2;ctx.beginPath();ctx.roundRect(-bw/2,-bh/2,bw,bh,12);ctx.fill();ctx.stroke();
+    ctx.fillStyle="#0b1328";ctx.globalAlpha=.85;ctx.beginPath();ctx.roundRect(-bw/2+5,-bh/2+14,bw-10,16,4);ctx.fill();
+    ctx.globalAlpha=.6;ctx.beginPath();ctx.roundRect(-bw/2+5,bh/2-24,bw-10,12,4);ctx.fill();ctx.globalAlpha=1;
+    ctx.fillStyle="#fde68a";ctx.fillRect(-bw/2+4,-bh/2+3,8,5);ctx.fillRect(bw/2-12,-bh/2+3,8,5);
+    ctx.fillStyle=brake?"#ff2d2d":"#7f1d1d";ctx.fillRect(-bw/2+3,bh/2-8,11,5);ctx.fillRect(bw/2-14,bh/2-8,11,5);
+    if(brake){const gr=ctx.createRadialGradient(0,bh/2,2,0,bh/2,40);gr.addColorStop(0,"rgba(255,45,45,.65)");gr.addColorStop(1,"rgba(255,45,45,0)");
+      ctx.fillStyle=gr;ctx.fillRect(-45,bh/2-10,90,60);}
+  }
+  ctx.restore();
+  // 方位(北)インジケータ
+  ctx.save();ctx.translate(W-46,46);ctx.rotate(-th);ctx.strokeStyle="#475569";ctx.lineWidth=2;ctx.beginPath();ctx.arc(0,0,24,0,7);ctx.stroke();
+  ctx.fillStyle="#f87171";ctx.beginPath();ctx.moveTo(0,-22);ctx.lineTo(6,0);ctx.lineTo(-6,0);ctx.fill();ctx.fillStyle="#e6edf8";ctx.font="bold 14px sans-serif";ctx.textAlign="center";ctx.fillText("N",0,-27+(-1));
+  ctx.restore();
+  // スケール
+  ctx.fillStyle="#8ea0c4";ctx.font="14px sans-serif";ctx.textAlign="left";ctx.fillText("グリッド 10m",12,H-12);
+}
+
+/* ================= 描画: 速度計 ================= */
+const gauge=$("gauge"),gctx=gauge.getContext("2d");
+function drawGauge(v){
+  const W=gauge.width,H=gauge.height,c=gctx,cx=W/2,cy=H*0.56,r=Math.min(W,H)*0.40,vmax=D.vmaxAll;
+  c.clearRect(0,0,W,H);c.fillStyle="#0b1328";c.fillRect(0,0,W,H);
+  const a0=Math.PI*0.75,a1=Math.PI*2.25,ang=x=>a0+(a1-a0)*Math.min(1,x/vmax);
+  c.lineWidth=14;c.lineCap="round";c.strokeStyle="#1b2a4d";c.beginPath();c.arc(cx,cy,r,a0,a1);c.stroke();
+  c.strokeStyle=speedColor(v,vmax);c.beginPath();c.arc(cx,cy,r,a0,ang(v));c.stroke();
+  c.fillStyle="#8ea0c4";c.font="13px sans-serif";c.textAlign="center";c.textBaseline="middle";
+  for(let x=0;x<=vmax;x+=vmax/6){const a=ang(x);c.fillText(Math.round(x),cx+Math.cos(a)*(r+18),cy+Math.sin(a)*(r+18));}
+  c.fillStyle="#e6edf8";c.font="bold 54px -apple-system,sans-serif";c.fillText(v.toFixed(0),cx,cy+4);
+  c.fillStyle="#8ea0c4";c.font="14px sans-serif";c.fillText("km/h",cx,cy+38);
+}
+/* ================= 描画: Gメーター ================= */
+const gm=$("gm"),mctx=gm.getContext("2d");
+function drawGm(t){
+  const W=gm.width,H=gm.height,c=mctx,cx=W/2,cy=H/2+4,R=Math.min(W,H)*0.40,GMAX=0.5;
+  c.clearRect(0,0,W,H);c.fillStyle="#0b1328";c.fillRect(0,0,W,H);
+  c.strokeStyle="#27375c";c.lineWidth=1.5;c.fillStyle="#8ea0c4";c.font="12px sans-serif";c.textAlign="center";c.textBaseline="middle";
+  for(const gg of [0.1,0.2,0.3,0.4,0.5]){c.beginPath();c.arc(cx,cy,R*gg/GMAX,0,7);c.stroke();}
+  c.beginPath();c.moveTo(cx-R,cy);c.lineTo(cx+R,cy);c.moveTo(cx,cy-R);c.lineTo(cx,cy+R);c.stroke();
+  c.fillText("加速",cx,cy-R-9);c.fillText("減速",cx,cy+R+10);c.fillText("左",cx-R-12,cy);c.fillText("右",cx+R+12,cy);
+  c.fillText("0.5G",cx+R*0.72,cy-R*0.72);
+  const i=Math.min(D.N-1,Math.round(t/DT));
+  if(D.phase[i]!==2){c.fillStyle="#475569";c.font="14px sans-serif";c.fillText("走行中のみ表示",cx,cy);return;}
+  const px=g=>cx-Math.max(-GMAX,Math.min(GMAX,g.lat))/GMAX*R, py=g=>cy-Math.max(-GMAX,Math.min(GMAX,g.lon))/GMAX*R;
+  for(let k=Math.max(0,i-30);k<=i;k++){const gg={lat:D.lat_g[k],lon:D.lon_g[k]};
+    c.fillStyle=`rgba(56,189,248,${0.05+0.5*(k-(i-30))/30})`;c.beginPath();c.arc(px(gg),py(gg),4,0,7);c.fill();}
+  const cur={lat:D.lat_g[i],lon:D.lon_g[i]};
+  c.fillStyle=cur.lon<-0.08?"#f87171":cur.lon>0.06?"#34d399":"#38bdf8";c.strokeStyle="#fff";c.lineWidth=2;
+  c.beginPath();c.arc(px(cur),py(cur),9,0,7);c.fill();c.stroke();
+}
+/* ================= 描画: 車体姿勢 ================= */
+function drawSusp(t){
+  const lg=at(D.lat_g,t),ng=at(D.lon_g,t);
+  const roll=Math.max(-12,Math.min(12,lg*30)), pitch=Math.max(-8,Math.min(8,-ng*30));
+  $("svRoll").innerHTML=`<line x1="0" y1="60" x2="120" y2="60" stroke="#27375c" stroke-width="2"/>
+   <g transform="rotate(${roll} 60 56)"><rect x="34" y="22" width="52" height="30" rx="9" fill="#38bdf8" stroke="#fff" stroke-width="1.5"/>
+   <rect x="42" y="26" width="36" height="12" rx="4" fill="#0b1328" opacity=".8"/><rect x="30" y="50" width="10" height="9" rx="2" fill="#111"/><rect x="80" y="50" width="10" height="9" rx="2" fill="#111"/></g>`;
+  $("svPitch").innerHTML=`<line x1="0" y1="60" x2="120" y2="60" stroke="#27375c" stroke-width="2"/>
+   <g transform="rotate(${pitch} 60 56)"><path d="M12 50 L12 38 Q14 30 28 28 L42 16 Q46 14 52 14 L78 14 Q84 14 88 18 L100 28 Q112 30 112 40 L112 50 Z" fill="#38bdf8" stroke="#fff" stroke-width="1.5"/>
+   <rect x="48" y="18" width="34" height="11" rx="3" fill="#0b1328" opacity=".8"/><circle cx="32" cy="52" r="8" fill="#111"/><circle cx="92" cy="52" r="8" fill="#111"/></g>`;
+}
+/* ================= タイムライン ================= */
+const tl=$("tl"),tctx=tl.getContext("2d");let tlBase=null;
+const PCOL=["#7c3aed","#64748b","#0ea5e9"];
+function sizeTl(){const r=tl.getBoundingClientRect(),d=window.devicePixelRatio||1;tl.width=Math.max(10,r.width*d);tl.height=Math.max(10,r.height*d);tlBase=null;}
+function renderTlBase(){
+  const W=tl.width,H=tl.height,d=window.devicePixelRatio||1;
+  const oc=document.createElement("canvas");oc.width=W;oc.height=H;const c=oc.getContext("2d");
+  c.fillStyle="#111c33";c.fillRect(0,0,W,H);
+  const L=46*d,Rm=10*d,top=26*d,bot=H-22*d,w=W-L-Rm;
+  const x=t=>L+(t/D.dur)*w;
+  // 状態帯
+  for(let i=0;i<D.N;){let j=i;while(j<D.N&&D.phase[j]===D.phase[i])j++;
+    c.fillStyle=PCOL[D.phase[i]];c.fillRect(x(i*DT),6*d,Math.max(1,x(j*DT)-x(i*DT)),12*d);i=j;}
+  c.fillStyle="#8ea0c4";c.font=`${11*d}px sans-serif`;c.textAlign="left";c.textBaseline="middle";
+  const legend=[["徒歩・携帯",0],["停車",1],["走行",2]];let lx=L;
+  // 速度
+  const vmax=D.vmaxAll,h=bot-top;
+  c.strokeStyle="#27375c";c.lineWidth=1;c.textAlign="right";
+  for(let s=0;s<=vmax;s+=vmax/3){const y=bot-s/vmax*h;c.beginPath();c.moveTo(L,y);c.lineTo(L+w,y);c.stroke();c.fillText(Math.round(s)+"",L-6*d,y);}
+  c.beginPath();c.moveTo(x(0),bot);for(let i=0;i<D.N;i+=2)c.lineTo(x(i*DT),bot-Math.min(1,D.v[i]/vmax)*h);c.lineTo(x(D.dur),bot);c.closePath();
+  c.fillStyle="rgba(56,189,248,.28)";c.fill();
+  c.strokeStyle="#38bdf8";c.lineWidth=1.5*d;c.beginPath();for(let i=0;i<D.N;i+=2){const X=x(i*DT),Y=bot-Math.min(1,D.v[i]/vmax)*h;i?c.lineTo(X,Y):c.moveTo(X,Y);}c.stroke();
+  // 前後G(中央0、±0.5G)
+  const gy=g=>top+h*(0.5-Math.max(-0.5,Math.min(0.5,g))/1.0*0.5*1.0);
+  c.lineWidth=1*d;c.strokeStyle="#34d399";c.beginPath();let first=true;
+  for(let i=0;i<D.N;i+=2){if(D.phase[i]!==2){first=true;continue;}const X=x(i*DT),Y=gy(D.lon_g[i]*0.9);first?c.moveTo(X,Y):c.lineTo(X,Y);first=false;}c.stroke();
+  c.strokeStyle="#fbbf24";c.beginPath();first=true;
+  for(let i=0;i<D.N;i+=2){if(D.phase[i]!==2){first=true;continue;}const X=x(i*DT),Y=gy(D.lat_g[i]*0.9);first?c.moveTo(X,Y):c.lineTo(X,Y);first=false;}c.stroke();
+  // 凡例
+  c.textAlign="left";c.font=`${11*d}px sans-serif`;
+  const items=[["#38bdf8","速度[km/h]"],["#34d399","前後G"],["#fbbf24","横G"],[PCOL[0],"徒歩・携帯"],[PCOL[1],"停車"],[PCOL[2],"走行"]];
+  let px=L;for(const [col,txt] of items){c.fillStyle=col;c.fillRect(px,H-14*d,10*d,8*d);c.fillStyle="#8ea0c4";c.fillText(txt,px+14*d,H-10*d);px+=(c.measureText(txt).width+34*d);}
+  // 時間軸
+  c.fillStyle="#8ea0c4";c.textAlign="center";const step=D.dur>1200?300:D.dur>400?60:30;
+  for(let s=0;s<=D.dur;s+=step){c.fillText(fmt(s),x(s),22*d);}
+  // イベント
+  for(const e of D.ev){c.strokeStyle="#f97316";c.lineWidth=1.5*d;c.setLineDash([4*d,3*d]);c.beginPath();c.moveTo(x(e.t),top-4*d);c.lineTo(x(e.t),bot);c.stroke();c.setLineDash([]);
+    c.fillStyle="#f97316";c.fillText("#"+e.n,x(e.t),top-8*d);}
+  tlBase={c:oc,L,w,x};
+}
+function drawTl(){
+  if(!D)return;if(!tlBase)renderTlBase();
+  const c=tctx,d=window.devicePixelRatio||1;c.drawImage(tlBase.c,0,0);
+  const X=tlBase.x(tcur);c.strokeStyle="#fff";c.lineWidth=2*d;c.beginPath();c.moveTo(X,2*d);c.lineTo(X,tl.height-20*d);c.stroke();
+  c.fillStyle="#fff";c.beginPath();c.arc(X,6*d,4*d,0,7);c.fill();
+}
+function tlSeek(ev){
+  if(!D)return;const r=tl.getBoundingClientRect(),d=window.devicePixelRatio||1;
+  const px=(ev.clientX-r.left)*d;const t=(px-tlBase.L)/tlBase.w*D.dur;seek(Math.max(0,Math.min(D.dur,t)));
+}
+let tlDrag=false;
+tl.addEventListener("pointerdown",e=>{tlDrag=true;tl.setPointerCapture(e.pointerId);tlSeek(e);});
+tl.addEventListener("pointermove",e=>{if(tlDrag)tlSeek(e);});
+tl.addEventListener("pointerup",()=>{tlDrag=false;});
+
+/* ================= 更新 ================= */
+let lastTrailIdx=-1,wasPhase=-1;
+function update(){
+  if(!D)return;
+  const t=tcur,i=Math.min(D.N-1,Math.round(t/DT)),ph=D.phase[i];
+  const v=at(D.v,t),lon=at(D.lon_g,t),lat=at(D.lat_g,t),hd=((at(D.hd,t)%360)+360)%360;
+  // 地図
+  const ll=[at(D.lat,t),at(D.lon,t)];
+  marker.setLatLng(ll);
+  const mk=marker.getElement()&&marker.getElement().querySelector(".mk");
+  if(mk){mk.classList.toggle("walk",ph===0);mk.querySelector(".rot").style.transform=`rotate(${hd}deg)`;
+    const braking=lon<-0.08&&ph!==0;for(const s of ["bl","br"]){const el=mk.querySelector("."+s);if(el)el.setAttribute("fill",braking?"#ff2d2d":"#7f1d1d");}}
+  const gi=lowerBound(D.gps.t,t);
+  if(gi!==lastTrailIdx){lastTrailIdx=gi;const pts=[];for(let k=0;k<gi;k++)pts.push([D.gps.lat[k],D.gps.lon[k]]);pts.push(ll);trail.setLatLngs(pts);}
+  if(follow){const p=map.latLngToContainerPoint(ll),sz=map.getSize();
+    if(p.x<sz.x*0.3||p.x>sz.x*0.7||p.y<sz.y*0.3||p.y>sz.y*0.7)map.panTo(ll,{animate:false});}
+  // HUD
+  $("clock").textContent=jst(t)+" JST";$("elapsed").textContent=`経過 ${fmt(t)} / ${fmt(D.dur)}`;
+  const bp=$("bPhase");bp.textContent=PHASE[ph];bp.className="badge "+["walk","stop","drive"][ph];
+  const bm=$("bMove"),bt=$("bTurn");
+  if(ph===2){
+    if(v<0.5){bm.textContent="停止";bm.className="badge cru";}
+    else if(lon<-0.08){bm.textContent="減速・ブレーキ";bm.className="badge brk";}
+    else if(lon>0.06){bm.textContent="加速";bm.className="badge acc";}
+    else{bm.textContent="定速走行";bm.className="badge cru";}
+    if(D.latOK&&Math.abs(lat)>0.06&&v>5){bt.textContent=lat>0?"⬅ 左旋回":"右旋回 ➡";bt.className="badge turn";}
+    else{bt.textContent="直進";bt.className="badge cru";}
+  }else if(ph===1){bm.textContent="停止中";bm.className="badge cru";bt.textContent="--";bt.className="badge cru";}
+  else{bm.textContent=v>0.7?"移動中":"静止";bm.className="badge cru";bt.textContent="--";bt.className="badge cru";}
+  $("vSpd").textContent=v.toFixed(1)+" km/h";
+  $("vLon").textContent=ph===2?(lon>=0?"+":"")+lon.toFixed(2)+" G":"--";
+  $("vLat").textContent=ph===2&&D.latOK?(lat>=0?"+":"")+lat.toFixed(2)+" G":"--";
+  $("vYaw").textContent=ph===2&&D.latOK?at(D.omega,t).toFixed(1)+" °/s":"--";
+  $("vVib").textContent=D.latOK?at(D.vibr,t).toFixed(3)+" G":"--";
+  $("vHead").textContent=hd.toFixed(0)+"°";
+  drawSim(t);drawGauge(v);drawGm(t);drawSusp(t);drawTl();
+}
+function seek(t){tcur=Math.max(0,Math.min(D.dur,t));update();}
+function loop(ts){
+  requestAnimationFrame(loop);
+  if(!D){lastTs=ts;return;}
+  const dt=(ts-lastTs)/1000;lastTs=ts;
+  if(playing){tcur+=Math.min(0.1,dt)*(+$("rate").value);if(tcur>=D.dur){tcur=D.dur;setPlaying(false);}update();}
+}
+function setPlaying(p){playing=p;$("btnPlay").textContent=p?"⏸ 一時停止":"▶ 再生";}
+
+/* ================= UI ================= */
+function showSummary(){
+  const s=D.sum;
+  if(s.firstDrive<0){$("summary").textContent="走行(車内で移動)を検出できませんでした。";return;}
+  const rows=[["走行時間",fmt(s.driveT)],["走行距離",(s.dist/1000).toFixed(2)+" km"],["最高速度",s.vmax.toFixed(1)+" km/h"],
+   ["平均速度(5km/h以上)",s.avgMoving.toFixed(1)+" km/h"],["最大加速度",s.aMax.toFixed(2)+" G"],["最大減速度",s.aMin.toFixed(2)+" G"],
+   ["最大横G",D.latOK?s.lMax.toFixed(2)+" G":"--"],["停止回数",s.stops+" 回"],["IMU/GPS点数",D.count.i+" / "+D.count.g]];
+  $("summary").innerHTML=rows.map(r=>`<div class="kv"><span>${r[0]}</span><b>${r[1]}</b></div>`).join("");
+  $("summary").style.color="var(--tx)";
+}
+function showEvents(){
+  $("evCard").style.display=D.ev.length?"":"none";
+  $("evList").innerHTML=D.ev.map(e=>`<div class="kv" style="cursor:pointer" data-t="${e.t}"><span>#${e.n}</span><b>${jst(e.t)} JST (${fmt(e.t)})</b></div>`).join("");
+  document.querySelectorAll("#evList [data-t]").forEach(el=>el.onclick=()=>seek(+el.dataset.t));
+}
+function loadText(text,name){
+  try{
+    const raw=parseLog(text);D=build(raw);
+  }catch(e){alert("ログを読み込めません: "+e.message);return;}
+  $("drop").classList.add("hide");$("fname").textContent=name||"";
+  for(const id of ["btnPlay","btnBack","btnFwd","btnDrive"])$(id).disabled=false;
+  setPlaying(false);tcur=0;lastTrailIdx=-1;sizeTl();drawRoute();showSummary();showEvents();update();
+  console.log("loaded",D.count,"dur",D.dur,"latOK",D.latOK,D.sum);
+}
+async function loadFile(f){loadText(await f.text(),f.name);}
+$("btnLoad").onclick=()=>$("file").click();
+$("file").onchange=e=>{if(e.target.files[0])loadFile(e.target.files[0]);e.target.value="";};
+$("btnPlay").onclick=()=>{if(!D)return;if(!playing&&tcur>=D.dur-0.05)tcur=0;setPlaying(!playing);if(playing&&follow)map.setView([at(D.lat,tcur),at(D.lon,tcur)],Math.max(map.getZoom(),17),{animate:false});};
+$("btnBack").onclick=()=>seek(tcur-10);$("btnFwd").onclick=()=>seek(tcur+10);
+$("btnDrive").onclick=()=>{const s=D.sum.driveStart;seek(s>=0?Math.max(0,s*DT-8):0);if(follow)map.setView([at(D.lat,tcur),at(D.lon,tcur)],17,{animate:false});};
+$("follow").onchange=e=>{follow=e.target.checked;};
+document.addEventListener("dragover",e=>e.preventDefault());
+document.addEventListener("drop",e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)loadFile(f);});
+window.addEventListener("resize",()=>{if(!D)return;sizeTl();map.invalidateSize();update();});
+requestAnimationFrame(loop);
+window.__R={seek,get D(){return D;},loadText,setPlaying};
+</script>
+</body>
+</html>
