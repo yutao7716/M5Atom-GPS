@@ -39,7 +39,9 @@
   .evrow:hover{background:#fff7ed}
   #extraList label{display:inline-block;margin:2px 8px 2px 0;font-size:12px}
   #chart{touch-action:none}
+  .onlymobile{display:none}
   @media (max-width:800px){
+    .onlymobile{display:inline-block}
     body{height:auto;min-height:100dvh}
     header{position:sticky;top:0;z-index:1000;gap:4px;padding:6px}
     button{padding:6px 8px}
@@ -57,6 +59,7 @@
 <header>
   <button id="btnConn" class="pri">BLE接続</button>
   <button id="btnDisc" disabled>切断</button>
+  <button id="btnGoSd" class="onlymobile" title="SDカードのログ一覧へ移動">📁 SDログ</button>
   <button id="btnLoadLog">ログ読込</button>
   <button id="btnSaveLog">ログ保存</button>
   <button id="btnCsv">CSV出力</button>
@@ -79,7 +82,7 @@
   <div id="side">
     <div class="card"><h3>カーソル位置の値 <span class="small" id="tLabel"></span></h3><div id="readout"></div>
       <div id="legend"></div><div class="small" id="legendTxt"></div></div>
-    <div class="card"><h3>SDカードのログ <span class="small" id="sdMsg"></span></h3>
+    <div class="card" id="sdCard"><h3>SDカードのログ <span class="small" id="sdMsg"></span></h3>
       <div class="row"><button id="btnSdList" disabled>一覧取得</button></div>
       <div id="sdList" class="small">BLE接続後に「一覧取得」を押すと、本体のSDログをここから取り出せます(記録停止中のみ)。取得したログはPCに保存され、そのまま表示されます。</div></div>
     <div class="card"><h3>イベント <span class="small" id="evCount"></span></h3>
@@ -495,6 +498,7 @@ $("btnDisc").onclick=()=>S.dev&&S.dev.gatt.disconnect();
 $("btnSendCfg").onclick=sendCfg;
 $("btnClear").onclick=()=>{if(confirm("表示中のデータを消去します。保存済みですか？"))clearAll();};
 $("btnSaveLog").onclick=()=>download(`m5atom-${stamp()}.log`,S.raw.join("\n")+"\n");
+$("btnGoSd").onclick=()=>$("sdCard").scrollIntoView({behavior:"smooth",block:"start"});
 $("btnSdList").onclick=async()=>{sdFiles=[];$("sdList").textContent="一覧取得中…";try{await sdCmd("L");}catch(e){$("sdList").textContent="失敗: "+e.message;}};
 $("btnLoadLog").onclick=()=>$("fileLog").click();
 $("fileLog").onchange=async e=>{
