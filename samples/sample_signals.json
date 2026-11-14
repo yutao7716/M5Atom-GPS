@@ -1,0 +1,26 @@
+[
+ {
+  "show": true,
+  "name": "車速[km/h]",
+  "id": 291,
+  "start": 0,
+  "len": 16,
+  "intel": true,
+  "signed": false,
+  "factor": 0.01,
+  "offset": 0,
+  "unit": "km/h"
+ },
+ {
+  "show": true,
+  "name": "ブレーキ",
+  "id": 672,
+  "start": 0,
+  "len": 1,
+  "intel": true,
+  "signed": false,
+  "factor": 1,
+  "offset": 0,
+  "unit": ""
+ }
+]

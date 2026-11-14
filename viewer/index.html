@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>M5Atom GPS/CAN ビューア</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.0/dist/maplibre-gl.css">
+<style>
+  :root{--bg:#f6f7f9;--card:#fff;--bd:#d9dde3;--tx:#1d2733;--ac:#2563eb}
+  *{box-sizing:border-box}
+  body{margin:0;font:13px/1.4 -apple-system,"Hiragino Sans",sans-serif;background:var(--bg);color:var(--tx);display:flex;flex-direction:column;height:100vh}
+  header{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;background:var(--card);border-bottom:1px solid var(--bd)}
+  button,select,input{font:inherit}
+  button{padding:5px 10px;border:1px solid var(--bd);background:#fff;border-radius:6px;cursor:pointer}
+  button.pri{background:var(--ac);color:#fff;border-color:var(--ac)}
+  button:disabled{opacity:.4;cursor:default}
+  #status{margin-left:auto;color:#555}
+  .rec{padding:3px 10px;border-radius:12px;font-weight:700;font-size:13px;white-space:nowrap}
+  .rec.idle{background:#e5e7eb;color:#555}
+  .rec.on{background:#dc2626;color:#fff;animation:recblink 1s steps(2,start) infinite}
+  @keyframes recblink{50%{opacity:.55}}
+  main{flex:1;display:grid;grid-template-columns:1fr 380px;grid-template-rows:1fr 240px;gap:8px;padding:8px;min-height:0}
+  #map{grid-row:1;grid-column:1;border:1px solid var(--bd);border-radius:8px;min-height:0}
+  #side{grid-row:1/3;grid-column:2;display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto}
+  #chartWrap{grid-row:2;grid-column:1;background:var(--card);border:1px solid var(--bd);border-radius:8px;position:relative;min-height:0}
+  #chart{width:100%;height:100%;display:block}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:8px}
+  .card h3{margin:0 0 6px;font-size:13px}
+  table{border-collapse:collapse;width:100%}
+  td,th{padding:2px 3px;font-size:12px;text-align:left}
+  td input,td select{width:100%;padding:2px 3px;border:1px solid var(--bd);border-radius:4px}
+  #readout div{display:flex;justify-content:space-between;border-bottom:1px dotted var(--bd);padding:1px 0}
+  #legend{height:10px;border-radius:5px;margin:4px 0 2px}
+  .row{display:flex;gap:6px;align-items:center;margin:3px 0}
+  .small{font-size:11px;color:#666}
+  .evpin{background:#f97316;color:#fff;border-radius:50%;width:22px;height:22px;line-height:18px;text-align:center;font-weight:700;font-size:12px;border:2px solid #fff;box-shadow:0 0 3px rgba(0,0,0,.5)}
+  .evrow{padding:3px 2px;border-bottom:1px dotted var(--bd);cursor:pointer;font-size:13px}
+  .evrow:hover{background:#fff7ed}
+  #extraList label{display:inline-block;margin:2px 8px 2px 0;font-size:12px}
+  #chart{touch-action:none}
+  @media (max-width:800px){
+    body{height:auto;min-height:100dvh}
+    header{position:sticky;top:0;z-index:1000;gap:4px;padding:6px}
+    button{padding:6px 8px}
+    #status{margin-left:0;width:100%;font-size:12px}
+    main{display:flex;flex-direction:column;padding:6px;gap:6px}
+    #map{flex:none;height:52dvh}
+    #chartWrap{flex:none;height:190px}
+    #side{overflow:visible}
+    td input,td select{min-width:38px}
+    #defs{display:block;overflow-x:auto}
+  }
+</style>
+</head>
+<body>
+<header>
+  <button id="btnConn" class="pri">BLE接続</button>
+  <button id="btnDisc" disabled>切断</button>
+  <button id="btnLoadLog">ログ読込</button>
+  <button id="btnSaveLog">ログ保存</button>
+  <button id="btnCsv">CSV出力</button>
+  <button id="btnClear">クリア</button>
+  <label>地図の色:
+    <select id="colorSig"></select>
+  </label>
+  <label><input type="checkbox" id="follow" checked> 最新に追従</label>
+  <label title="これ未満の速度は停止とみなす">停止しきい値 <input id="still" type="number" step="0.1" min="0" max="5" style="width:56px"> km/h</label>
+  <span id="rec" class="rec idle" title="Atom本体のボタン長押し(1秒)で記録開始/停止">REC: 未接続</span>
+  <span id="status">未接続</span>
+  <input type="file" id="fileLog" hidden>
+  <input type="file" id="fileDbc" hidden accept=".dbc">
+  <input type="file" id="fileDefs" hidden accept=".json">
+</header>
+<main>
+  <div id="map"></div>
+  <div id="chartWrap"><canvas id="chart"></canvas></div>
+  <div id="side">
+    <div class="card"><h3>カーソル位置の値 <span class="small" id="tLabel"></span></h3><div id="readout"></div>
+      <div id="legend"></div><div class="small" id="legendTxt"></div></div>
+    <div class="card"><h3>SDカードのログ <span class="small" id="sdMsg"></span></h3>
+      <div class="row"><button id="btnSdList" disabled>一覧取得</button></div>
+      <div id="sdList" class="small">BLE接続後に「一覧取得」を押すと、本体のSDログをここから取り出せます(記録停止中のみ)。取得したログはPCに保存され、そのまま表示されます。</div></div>
+    <div class="card"><h3>イベント <span class="small" id="evCount"></span></h3>
+      <div id="evList"></div><div class="small">Atomの画面(ボタン)を押すと記録されます。クリックでその時刻へ移動</div></div>
+    <div class="card"><h3>その他のチャンネル(IMUなど)</h3><div id="extraList" class="small">データ受信後に表示されます</div></div>
+    <div class="card">
+      <h3>CAN信号定義</h3>
+      <div class="row">
+        <button id="btnDbc">DBC読込</button>
+        <button id="btnDefLoad">JSON読込</button>
+        <button id="btnDefSave">JSON保存</button>
+        <button id="btnAddDef">＋手動追加</button>
+      </div>
+      <table id="defs"><thead><tr><th>表示</th><th>名前</th><th>ID(hex)</th><th>開始bit</th><th>長さ</th><th>Intel</th><th>符号</th><th>係数</th><th>オフセット</th><th>単位</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="small">開始bit: Intelは最下位bit、MotorolaはDBC表記の開始bit。IDが拡張(29bit)の場合は 'x' を末尾に付けず ID をそのまま入力。</div>
+    </div>
+    <div class="card">
+      <h3>BLE送信設定</h3>
+      <div class="row">IDフィルタ(hex,カンマ区切り・空=全ID) <input id="flt" placeholder="例: 0x123,0x2A0"></div>
+      <div class="row">送信周期[ms] <input id="intv" type="number" value="50" min="10" max="2000" style="width:80px"> <button id="btnSendCfg" disabled>本体へ送信</button></div>
+    </div>
+  </div>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/maplibre-gl@5.6.0/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
+<script>
+"use strict";
+// ================= 状態 =================
+const SVC="6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const RXC="6e400002-b5a3-f393-e0a9-e50e24dcca9e", TXC="6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+const S={gps:[],can:[],imu:[],events:[],extra:new Set(),raw:[],defs:[],series:{},cursor:null,dev:null,rxChar:null,buf:"",dec:new TextDecoder()};
+const $=id=>document.getElementById(id);
+let STILL=0.3; try{const v=parseFloat(localStorage.getItem("m5still"));if(isFinite(v))STILL=v;}catch(e){}
+const COLORS=["#2563eb","#dc2626","#16a34a","#d97706","#7c3aed","#0891b2","#be185d","#4b5563"];
+
+// ================= 信号デコード =================
+function toBig(data){let v=0n;for(let i=0;i<8;i++)v|=BigInt(data[i]||0)<<BigInt(8*i);return v;}
+function extract(data,d){
+  let raw=0n;
+  if(d.intel){
+    raw=(toBig(data)>>BigInt(d.start))&((1n<<BigInt(d.len))-1n);
+  }else{ // Motorola(DBC @0): startは最上位bit、バイト内bit番号は7→0へ進み次バイトへ
+    let pos=d.start;
+    for(let i=0;i<d.len;i++){
+      const byte=pos>>3,bit=pos&7;
+      const b=BigInt(((data[byte]||0)>>bit)&1);
+      raw=(raw<<1n)|b;
+      pos=(bit===0)?pos+15:pos-1;
+    }
+  }
+  let n=Number(raw);
+  if(d.signed&&d.len<53&&n>=Math.pow(2,d.len-1))n-=Math.pow(2,d.len);
+  return n*d.factor+d.offset;
+}
+function applyDefToFrame(f){
+  for(const d of S.defs){
+    if(d.id===f.id){const v=extract(f.data,d);(S.series[d.name]??=[]).push({t:f.t,v});}
+  }
+}
+function rebuildSeries(){
+  S.series={};
+  for(const g of S.gps){pushGpsSeries(g);}
+  for(const f of S.can)applyDefToFrame(f);
+  for(const m of S.imu)pushImuSeries(m);
+  refreshColorSel();renderExtra();redrawRoute();redrawEvents();drawChart();
+}
+const IMU_NAMES=[["ax","IMU加速度X[g]"],["ay","IMU加速度Y[g]"],["az","IMU加速度Z[g]"],["gx","IMUジャイロX[dps]"],["gy","IMUジャイロY[dps]"],["gz","IMUジャイロZ[dps]"]];
+function pushImuSeries(m){for(const [k,n] of IMU_NAMES)(S.series[n]??=[]).push({t:m.t,v:m[k]});}
+function pushGpsSeries(g){
+  (S.series["GPS速度[km/h]"]??=[]).push({t:g.t,v:g.spd<STILL?0:g.spd});
+  (S.series["GPS方位[deg]"]??=[]).push({t:g.t,v:g.course});
+}
+function distM(a,b){const R=6371000,r=Math.PI/180,dl=(b.lat-a.lat)*r,dn=(b.lon-a.lon)*r;
+  const x=Math.sin(dl/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(x));}
+function valueAt(name,t){
+  const a=S.series[name];if(!a||!a.length)return null;
+  let lo=0,hi=a.length-1;if(t<a[0].t)return null;
+  while(lo<hi){const m=(lo+hi+1)>>1;if(a[m].t<=t)lo=m;else hi=m-1;}
+  return a[lo].v;
+}
+
+// ================= 受信パース =================
+function ingestLine(line,record=true){
+  line=line.trim();if(!line)return;
+  const p=line.split(",");
+  if(p[0]==="G"&&p.length>=8){
+    const g={t:+p[1],lat:+p[2],lon:+p[3],spd:+p[4],course:+p[5],sats:+p[6],hdop:+p[7],utc:p[8]||""};
+    if(!isFinite(g.lat)||(g.lat===0&&g.lon===0))return;
+    const pv=S.gps[S.gps.length-1];
+    if(pv&&g.spd<STILL&&distM(pv,g)<8){g.lat=pv.lat;g.lon=pv.lon;}
+    S.gps.push(g);pushGpsSeries(g);
+  }else if(p[0]==="C"&&p.length>=6){
+    const hex=p[5]||"";const data=[];
+    for(let i=0;i<hex.length;i+=2)data.push(parseInt(hex.substr(i,2),16));
+    const f={t:+p[1],id:parseInt(p[2],16),ext:+p[3],data};
+    S.can.push(f);applyDefToFrame(f);
+  }else if(p[0]==="I"&&p.length>=8){
+    const m={t:+p[1],ax:+p[2],ay:+p[3],az:+p[4],gx:+p[5],gy:+p[6],gz:+p[7]};
+    S.imu.push(m);pushImuSeries(m);
+  }else if(p[0]==="E"&&p.length>=3){
+    S.events.push({t:+p[1],n:+p[2]});
+  }else return;
+  if(record)S.raw.push(line);
+}
+let lastLiveT=0,lastRAt=0;
+let sdFiles=[];
+setInterval(()=>{ // 受信が5秒止まったら中断
+  if(S.dl&&!S.dl.pending&&Date.now()-S.dl.last>5000){S.dl=null;$("sdMsg").textContent="";
+    $("sdList").insertAdjacentHTML("afterbegin",'<div class="small">⚠ 転送が途中で止まりました。接続を確認して再取得してください</div>');}
+},1000);
+function sdProto(ln){
+  const p=ln.trim().split(",");
+  if(p[0]==="L"){
+    if(p[1]==="END"){renderSdList();return;}
+    if(p[1]==="ERR"){$("sdList").textContent=ln.slice(6);return;}
+    sdFiles.push({name:p[1],size:+p[2]});
+  }else if(p[0]==="X"){ // X,ERR,理由
+    S.dl=null;
+    $("sdMsg").textContent="";$("sdList").textContent=p.slice(2).join(",");
+  }else if(p[0]==="D"){ // D,BEGIN,名前,サイズ
+    S.dl={name:p[2],size:+p[3],bytes:0,lines:[],pkts:0,last:Date.now()};
+  }
+}
+function renderSdList(){
+  const el=$("sdList");el.innerHTML="";
+  if(!sdFiles.length){el.textContent="ログがありません";return;}
+  for(const f of sdFiles.slice().reverse()){
+    const r=document.createElement("div");r.className="row";
+    const kb=f.size>1048576?(f.size/1048576).toFixed(1)+" MB":Math.round(f.size/1024)+" KB";
+    r.innerHTML=`<span style="flex:1">${f.name} <span class="small">${kb}</span></span>`;
+    const b=document.createElement("button");b.textContent="取得";
+    b.onclick=()=>requestDl(f.name);r.appendChild(b);el.appendChild(r);
+  }
+}
+async function sdCmd(txt){if(!S.rxChar)return;await S.rxChar.writeValue(new TextEncoder().encode(txt+"\n"));}
+async function requestDl(name){
+  if(S.dl)return;
+  S.dl={name:"",size:0,bytes:0,lines:[],pending:true};  // BEGIN到着までの仮状態
+  S.dl.name=name;$("sdMsg").textContent="取得要求中…";
+  try{await sdCmd("D,"+name);}catch(e){S.dl=null;$("sdMsg").textContent="";$("sdList").textContent="要求失敗: "+e.message;}
+}
+function finishDl(){
+  const d=S.dl;S.dl=null;$("sdMsg").textContent="";
+  const text=d.lines.join("\n")+"\n";
+  const got=new TextEncoder().encode(text).length;
+  const lack=d.size&&Math.abs(got-d.size)>2;   // 本体のファイルサイズと比較して欠落を検出
+  download(d.name,text);                       // PCへ保存
+  loadLogText(text);                           // そのまま表示
+  $("sdList").insertAdjacentHTML("afterbegin",`<div class="small">✔ ${d.name} を取得しました(${d.lines.length}行・ダウンロードフォルダに保存)${lack?` ⚠サイズ不一致(本体${d.size}B/受信${got}B)。欠落の可能性があるため再取得してください`:""}</div>`);
+}
+function setRec(ln){ // R,ms,記録中,開始ms
+  const p=ln.trim().split(",");const t=+p[1],on=+p[2]===1,st=+p[3];
+  lastRAt=Date.now();const el=$("rec");
+  if(on){const sec=Math.max(0,Math.round((t-st)/1000));
+    const m=Math.floor(sec/60),s2=sec%60;
+    el.className="rec on";el.textContent="● REC 記録中 "+String(m).padStart(2,"0")+":"+String(s2).padStart(2,"0");}
+  else{el.className="rec idle";el.textContent="■ 待機中(SD未記録)";}
+}
+setInterval(()=>{if(lastRAt&&Date.now()-lastRAt>3000){lastRAt=0;const el=$("rec");el.className="rec idle";el.textContent="REC: 未接続";}},1000);
+function onBytes(dv){
+  if(S.dl&&!S.dl.pending){S.dl.pkts=(S.dl.pkts||0)+1;S.dl.last=Date.now();
+    if(S.dl.pkts%2===0&&S.rxChar){const m=new TextEncoder().encode("A,"+S.dl.pkts+"\n");
+      (S.rxChar.writeValueWithoutResponse?S.rxChar.writeValueWithoutResponse(m):S.rxChar.writeValue(m)).catch(()=>{});}}
+  if(S.dl){S.dl.bytes+=dv.byteLength;$("sdMsg").textContent=S.dl.size?`取得中 ${Math.min(100,Math.round(S.dl.bytes/S.dl.size*100))}%`:"取得中";}
+  S.buf+=S.dec.decode(dv,{stream:true});
+  let i;
+  while((i=S.buf.indexOf("\n"))>=0){
+    const ln=S.buf.slice(0,i);S.buf=S.buf.slice(i+1);
+    if(ln.startsWith("D,BEGIN")){sdProto(ln);continue;}
+    if(S.dl&&!S.dl.pending){ // ログ取得中は本文を溜める
+      if(ln.startsWith("D,END")){finishDl();continue;}
+      if(ln.startsWith("X,ERR")){S.dl=null;$("sdMsg").textContent="";$("sdList").textContent=ln.slice(6);continue;}
+      if(ln.trim())S.dl.lines.push(ln);
+      continue;}
+    if(ln.startsWith("R,")){setRec(ln);continue;}
+    if(ln.startsWith("L,")||ln.startsWith("X,")||ln.startsWith("D,BEGIN")){sdProto(ln);continue;}
+    if(ln.startsWith("G,")){const t=+ln.split(",")[1];
+      if(isFinite(t)){ // 本体の再起動(時刻リセット)を検出したら旧データを破棄
+        if(lastLiveT>0&&t<lastLiveT-2000){clearAll();$("status").textContent="本体の再起動を検出: 旧データを破棄しました";}
+        lastLiveT=t;}}
+    ingestLine(ln);
+  }
+  scheduleUpdate();
+}
+let upd=false;
+function scheduleUpdate(){
+  if(upd)return;upd=true;
+  setTimeout(()=>{upd=false;
+    if($("follow").checked&&S.gps.length){S.cursor=S.gps[S.gps.length-1].t;}
+    renderExtra();redrawRoute();redrawEvents();drawChart();updateCursor();
+    $("status").textContent=`GPS ${S.gps.length}点 / CAN ${S.can.length}フレーム`;
+  },300);
+}
+
+// ================= BLE =================
+async function connect(){
+  try{
+    const dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]},{namePrefix:"M5Atom"}],optionalServices:[SVC]});
+    dev.addEventListener("gattserverdisconnected",()=>{$("btnConn").disabled=false;$("btnDisc").disabled=true;$("btnSendCfg").disabled=true;$("btnSdList").disabled=true;S.dl=null;$("sdMsg").textContent="";$("status").textContent="切断されました";});
+    const srv=await dev.gatt.connect();
+    const svc=await srv.getPrimaryService(SVC);
+    const tx=await svc.getCharacteristic(TXC);
+    S.rxChar=await svc.getCharacteristic(RXC);
+    await tx.startNotifications();
+    tx.addEventListener("characteristicvaluechanged",e=>onBytes(e.target.value));
+    S.dev=dev;$("btnConn").disabled=true;$("btnDisc").disabled=false;$("btnSendCfg").disabled=false;$("btnSdList").disabled=false;
+    $("status").textContent="接続中 "+dev.name;
+    await sendCfg();
+  }catch(e){$("status").textContent="接続失敗: "+e.message;}
+}
+async function sendCfg(){
+  if(!S.rxChar)return;
+  const enc=new TextEncoder();
+  const flt=$("flt").value.split(",").map(s=>s.trim()).filter(Boolean);
+  await S.rxChar.writeValue(enc.encode("F"+(flt.length?","+flt.join(","):"")+"\n"));
+  await S.rxChar.writeValue(enc.encode("I,"+(+$("intv").value||50)+"\n"));
+}
+
+// ================= 地図 =================
+const map=L.map("map").setView([35.17,136.9],12);
+const osm=L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"© OpenStreetMap"});
+const gsi=L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png",{maxZoom:18,attribution:"地理院タイル"});
+const gsiP=L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg",{maxZoom:18,attribution:"地理院タイル(写真)"});
+const OFM="https://tiles.openfreemap.org/styles/";
+const vec=n=>L.maplibreGL({style:OFM+n,attribution:"© OpenFreeMap © OpenMapTiles Data from OpenStreetMap"});
+const esri=L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",{maxZoom:19,attribution:"Tiles © Esri"});
+const gsiPale=L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png",{maxZoom:18,attribution:"地理院タイル"});
+const bases={};
+try{bases["標準(Liberty)"]=vec("liberty");bases["明るい(Bright)"]=vec("bright");bases["淡色(Positron)"]=vec("positron");}catch(e){console.warn("vector map unavailable",e);}
+bases["航空写真(Esri)"]=esri;bases["地理院 淡色"]=gsiPale;bases["地理院 標準"]=gsi;bases["地理院 写真"]=gsiP;
+const firstKey=Object.keys(bases)[0];
+bases[firstKey].addTo(map);
+L.control.layers(bases).addTo(map);
+const routeLayer=L.layerGroup().addTo(map);
+const marker=L.circleMarker([0,0],{radius:8,color:"#000",weight:2,fillColor:"#fff",fillOpacity:1});
+let fitted=false;
+function colorFor(v,min,max){
+  if(v==null||max===min)return "#888";
+  const r=(v-min)/(max-min);return `hsl(${240-240*Math.max(0,Math.min(1,r))},85%,45%)`;
+}
+function redrawRoute(){
+  routeLayer.clearLayers();
+  const g=S.gps;if(g.length<2){return;}
+  const name=$("colorSig").value||"GPS速度[km/h]";
+  const arr=S.series[name]||[];
+  let min=Infinity,max=-Infinity;for(const a of arr){if(a.v<min)min=a.v;if(a.v>max)max=a.v;}
+  for(let i=1;i<g.length;i++){
+    const v=valueAt(name,g[i].t);
+    L.polyline([[g[i-1].lat,g[i-1].lon],[g[i].lat,g[i].lon]],{color:colorFor(v,min,max),weight:5,opacity:.9}).addTo(routeLayer);
+  }
+  $("legend").style.background="linear-gradient(90deg,hsl(240,85%,45%),hsl(120,85%,45%),hsl(0,85%,45%))";
+  $("legendTxt").textContent=isFinite(min)?`${name}: ${min.toFixed(1)} ～ ${max.toFixed(1)}`:"";
+  if(!fitted){const bb=L.latLngBounds(g.map(p=>[p.lat,p.lon]));if(bb.getSouthWest().equals(bb.getNorthEast()))map.setView(bb.getCenter(),17);else map.fitBounds(bb.pad(.2),{maxZoom:18});fitted=true;}
+}
+function gpsAt(t){
+  const g=S.gps;if(!g.length)return null;
+  let lo=0,hi=g.length-1;if(t<g[0].t)return g[0];
+  while(lo<hi){const m=(lo+hi+1)>>1;if(g[m].t<=t)lo=m;else hi=m-1;}
+  return g[lo];
+}
+
+// ================= グラフ =================
+const cv=$("chart"),cx=cv.getContext("2d");
+function plotted(){return S.defs.filter(d=>d.show).map(d=>d.name).concat(["GPS速度[km/h]"],[...S.extra].filter(n=>S.series[n]));}
+function timeRange(){
+  let a=Infinity,b=-Infinity;
+  for(const g of S.gps){a=Math.min(a,g.t);b=Math.max(b,g.t);}
+  for(const f of S.can){a=Math.min(a,f.t);b=Math.max(b,f.t);}
+  for(const m of S.imu){a=Math.min(a,m.t);b=Math.max(b,m.t);}
+  for(const e of S.events){a=Math.min(a,e.t);b=Math.max(b,e.t);}
+  return isFinite(a)?[a,b===a?a+1:b]:[0,1];
+}
+function drawChart(){
+  const w=cv.clientWidth,h=cv.clientHeight,dpr=devicePixelRatio||1;
+  cv.width=w*dpr;cv.height=h*dpr;cx.setTransform(dpr,0,0,dpr,0,0);cx.clearRect(0,0,w,h);
+  const names=plotted();const [t0,t1]=timeRange();
+  const lh=h/names.length,L0=60;
+  names.forEach((n,i)=>{
+    const y0=i*lh,a=S.series[n]||[];
+    cx.strokeStyle="#e5e7eb";cx.beginPath();cx.moveTo(0,y0);cx.lineTo(w,y0);cx.stroke();
+    cx.fillStyle="#333";cx.font="11px sans-serif";cx.fillText(n,4,y0+12);
+    if(!a.length)return;
+    let min=Infinity,max=-Infinity;for(const p of a){if(p.v<min)min=p.v;if(p.v>max)max=p.v;}
+    if(n==="GPS速度[km/h]"){min=0;max=Math.max(10,max);}
+    if(max===min){max+=1;min-=1;}
+    cx.fillStyle="#888";cx.fillText(max.toFixed(1),4,y0+24);cx.fillText(min.toFixed(1),4,y0+lh-4);
+    cx.strokeStyle=COLORS[i%COLORS.length];cx.lineWidth=1.4;cx.beginPath();
+    a.forEach((p,k)=>{const x=L0+(p.t-t0)/(t1-t0)*(w-L0-4),y=y0+lh-4-(p.v-min)/(max-min)*(lh-16);k?cx.lineTo(x,y):cx.moveTo(x,y);});
+    cx.stroke();
+  });
+  for(const ev of S.events){const x=L0+(ev.t-t0)/(t1-t0)*(w-L0-4);if(x<L0||x>w)continue;
+    cx.strokeStyle="#f97316";cx.lineWidth=1.2;cx.setLineDash([4,3]);cx.beginPath();cx.moveTo(x,0);cx.lineTo(x,h);cx.stroke();cx.setLineDash([]);
+    cx.fillStyle="#f97316";cx.font="bold 11px sans-serif";cx.fillText("#"+ev.n,x+2,h-3);}
+  if(S.cursor!=null){const x=L0+(S.cursor-t0)/(t1-t0)*(w-L0-4);cx.strokeStyle="#000";cx.lineWidth=1;cx.beginPath();cx.moveTo(x,0);cx.lineTo(x,h);cx.stroke();}
+}
+function chartPick(e){
+  const r=cv.getBoundingClientRect(),L0=60,[t0,t1]=timeRange();
+  const x=Math.max(0,Math.min(1,(e.clientX-r.left-L0)/(r.width-L0-4)));
+  S.cursor=t0+x*(t1-t0);$("follow").checked=false;updateCursor();drawChart();
+}
+let drag=false;
+cv.addEventListener("pointerdown",e=>{drag=true;cv.setPointerCapture(e.pointerId);chartPick(e);});
+cv.addEventListener("pointerup",()=>drag=false);
+cv.addEventListener("pointermove",e=>{if(drag)chartPick(e);});
+
+function updateCursor(){
+  if(S.cursor==null)return;
+  const g=gpsAt(S.cursor);
+  if(g){marker.setLatLng([g.lat,g.lon]);if(!map.hasLayer(marker))marker.addTo(map);
+    if($("follow").checked)map.panTo([g.lat,g.lon],{animate:false});}
+  $("tLabel").textContent=g?`(${g.utc||""} t=${(S.cursor/1000).toFixed(1)}s 衛星${g.sats} HDOP${g.hdop})`:"";
+  const ro=$("readout");ro.innerHTML="";
+  for(const n of plotted()){const v=valueAt(n,S.cursor);
+    const d=document.createElement("div");d.innerHTML=`<span>${n}</span><b>${v==null?"-":(+v.toFixed(3))}</b>`;ro.appendChild(d);}
+}
+
+// ================= イベント / その他チャンネル =================
+const evLayer=L.layerGroup().addTo(map);
+function gotoEvent(ev){S.cursor=ev.t;$("follow").checked=false;updateCursor();drawChart();
+  const g=gpsAt(ev.t);if(g)map.setView([g.lat,g.lon],Math.max(map.getZoom(),17));}
+function redrawEvents(){
+  evLayer.clearLayers();
+  const el=$("evList");el.innerHTML="";
+  $("evCount").textContent=S.events.length?`(${S.events.length}件)`:"";
+  for(const ev of S.events){
+    const g=gpsAt(ev.t);
+    if(g){L.marker([g.lat,g.lon],{icon:L.divIcon({className:"",html:`<div class="evpin">${ev.n}</div>`,iconSize:[22,22],iconAnchor:[11,11]})}).on("click",()=>gotoEvent(ev)).addTo(evLayer);}
+    const d=document.createElement("div");d.className="evrow";
+    let jst="";if(g&&g.utc&&g.utc.length>=12){jst=`  ${String((+g.utc.slice(6,8)+9)%24).padStart(2,"0")}:${g.utc.slice(8,10)}:${g.utc.slice(10,12)} JST`;}
+    d.textContent=`#${ev.n}  t=${(ev.t/1000).toFixed(1)}s${jst}`;d.onclick=()=>gotoEvent(ev);el.appendChild(d);
+  }
+}
+let extraKey="";
+function renderExtra(){
+  const names=Object.keys(S.series).filter(n=>n!=="GPS速度[km/h]"&&!S.defs.some(d=>d.name===n));
+  const key=names.join("|");if(key===extraKey)return;extraKey=key;
+  const el=$("extraList");el.innerHTML="";
+  if(!names.length){el.textContent="データ受信後に表示されます";return;}
+  for(const n of names){const lb=document.createElement("label");const cb=document.createElement("input");cb.type="checkbox";cb.checked=S.extra.has(n);
+    cb.onchange=()=>{cb.checked?S.extra.add(n):S.extra.delete(n);drawChart();updateCursor();};
+    lb.appendChild(cb);lb.append(" "+n);el.appendChild(lb);}
+}
+
+// ================= 信号定義UI =================
+function refreshColorSel(){
+  const sel=$("colorSig"),cur=sel.value;
+  const names=["GPS速度[km/h]",...S.defs.map(d=>d.name)];
+  sel.innerHTML=names.map(n=>`<option>${n}</option>`).join("");
+  if(names.includes(cur))sel.value=cur;
+}
+function renderDefs(){
+  const tb=document.querySelector("#defs tbody");tb.innerHTML="";
+  S.defs.forEach((d,i)=>{
+    const tr=document.createElement("tr");
+    const f=(k,type="text",w)=>`<td><input data-i="${i}" data-k="${k}" type="${type}" ${type==="checkbox"?(d[k]?"checked":""):`value="${d[k]}"`} ${w?`style="width:${w}"`:""}></td>`;
+    tr.innerHTML=f("show","checkbox")+f("name")+`<td><input data-i="${i}" data-k="id" value="${d.id.toString(16).toUpperCase()}" style="width:60px"></td>`+f("start","number","50px")+f("len","number","44px")+f("intel","checkbox")+f("signed","checkbox")+f("factor","number","60px")+f("offset","number","56px")+f("unit")+`<td><button data-del="${i}">×</button></td>`;
+    tb.appendChild(tr);
+  });
+  saveDefs();
+}
+document.querySelector("#defs").addEventListener("change",e=>{
+  const t=e.target,i=t.dataset.i;
+  if(t.dataset.del!==undefined||i===undefined)return;
+  const k=t.dataset.k,d=S.defs[+i];
+  if(t.type==="checkbox")d[k]=t.checked;
+  else if(k==="id")d.id=parseInt(t.value,16);
+  else if(t.type==="number")d[k]=+t.value;
+  else d[k]=t.value;
+  saveDefs();rebuildSeries();
+});
+document.querySelector("#defs").addEventListener("click",e=>{
+  const i=e.target.dataset.del;if(i===undefined)return;
+  S.defs.splice(+i,1);renderDefs();rebuildSeries();
+});
+function addDef(d){S.defs.push(Object.assign({show:true,name:"signal"+(S.defs.length+1),id:0x123,start:0,len:8,intel:true,signed:false,factor:1,offset:0,unit:""},d||{}));}
+function saveDefs(){try{localStorage.setItem("m5defs",JSON.stringify(S.defs));}catch(e){}}
+function loadDefs(){try{const j=JSON.parse(localStorage.getItem("m5defs")||"[]");S.defs=j;}catch(e){}}
+
+// DBCパーサ（BO_/SG_ の基本形式。マルチプレクスは非対応）
+function parseDbc(text){
+  const out=[];let curId=null;
+  for(const ln of text.split(/\r?\n/)){
+    let m=ln.match(/^\s*BO_\s+(\d+)\s+(\w+)\s*:/);
+    if(m){curId=(+m[1])&0x1FFFFFFF;continue;}
+    m=ln.match(/^\s*SG_\s+(\w+)\s*(?:m\d+|M)?\s*:\s*(\d+)\|(\d+)@([01])([+-])\s*\(([^,]+),([^)]+)\)\s*\[[^\]]*\]\s*"([^"]*)"/);
+    if(m&&curId!=null)out.push({show:false,name:m[1],id:curId,start:+m[2],len:+m[3],intel:m[4]==="1",signed:m[5]==="-",factor:+m[6],offset:+m[7],unit:m[8]});
+  }
+  return out;
+}
+
+// ================= ファイル入出力 =================
+function download(name,text,type="text/plain"){
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+const stamp=()=>new Date().toISOString().replace(/[:T]/g,"-").slice(0,19);
+function clearAll(){lastLiveT=0;S.gps=[];S.can=[];S.imu=[];S.events=[];S.raw=[];S.series={};S.cursor=null;fitted=false;routeLayer.clearLayers();evLayer.clearLayers();$("evList").innerHTML="";$("evCount").textContent="";extraKey="";if(map.hasLayer(marker))map.removeLayer(marker);drawChart();$("readout").innerHTML="";$("status").textContent="クリアしました";}
+
+$("btnConn").onclick=connect;
+$("btnDisc").onclick=()=>S.dev&&S.dev.gatt.disconnect();
+$("btnSendCfg").onclick=sendCfg;
+$("btnClear").onclick=()=>{if(confirm("表示中のデータを消去します。保存済みですか？"))clearAll();};
+$("btnSaveLog").onclick=()=>download(`m5atom-${stamp()}.log`,S.raw.join("\n")+"\n");
+$("btnSdList").onclick=async()=>{sdFiles=[];$("sdList").textContent="一覧取得中…";try{await sdCmd("L");}catch(e){$("sdList").textContent="失敗: "+e.message;}};
+$("btnLoadLog").onclick=()=>$("fileLog").click();
+$("fileLog").onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  loadLogText(await f.text());e.target.value="";
+};
+function loadLogText(text){
+  clearAll();$("follow").checked=false;
+  for(const ln of text.split(/\r?\n/))ingestLine(ln);
+  const byT=(a,b)=>a.t-b.t;S.gps.sort(byT);S.can.sort(byT);S.imu.sort(byT);S.events.sort(byT);rebuildSeries();   // SDログは行順が前後することがあるため時刻で整列
+  const [t0]=timeRange();S.cursor=t0;refreshColorSel();redrawRoute();drawChart();updateCursor();
+  const _im=S.imu.length>1?(S.imu.length-1)/((S.imu[S.imu.length-1].t-S.imu[0].t)/1000):0;
+  $("status").textContent=`読込: GPS ${S.gps.length}点 / CAN ${S.can.length}フレーム / IMU ${S.imu.length}点(${_im.toFixed(1)}Hz)`;
+}
+$("btnCsv").onclick=()=>{
+  const names=plotted();const rows=["t_ms,lat,lon,"+names.map(n=>`"${n}"`).join(",")];
+  for(const g of S.gps)rows.push([g.t,g.lat,g.lon,...names.map(n=>{const v=valueAt(n,g.t);return v==null?"":v;})].join(","));
+  download(`m5atom-${stamp()}.csv`,rows.join("\n")+"\n","text/csv");
+};
+$("btnDbc").onclick=()=>$("fileDbc").click();
+$("fileDbc").onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  const sigs=parseDbc(await f.text());
+  if(!sigs.length){alert("SG_ 定義が見つかりません");return;}
+  const known=new Set(S.defs.map(d=>d.name+d.id));
+  sigs.forEach(s=>{if(!known.has(s.name+s.id))S.defs.push(s);});
+  renderDefs();rebuildSeries();$("status").textContent=`DBCから${sigs.length}信号を追加（表示列のチェックで選択）`;e.target.value="";
+};
+$("btnDefSave").onclick=()=>download("signals.json",JSON.stringify(S.defs,null,1),"application/json");
+$("btnDefLoad").onclick=()=>$("fileDefs").click();
+$("fileDefs").onchange=async e=>{const f=e.target.files[0];if(!f)return;S.defs=JSON.parse(await f.text());renderDefs();rebuildSeries();e.target.value="";};
+$("btnAddDef").onclick=()=>{addDef();renderDefs();rebuildSeries();};
+$("still").value=STILL;
+$("still").onchange=e=>{const v=parseFloat(e.target.value);if(!isFinite(v)||v<0)return;STILL=v;try{localStorage.setItem("m5still",v);}catch(_){}rebuildSeries();};
+$("colorSig").onchange=redrawRoute;
+window.addEventListener("resize",drawChart);
+
+if(!navigator.bluetooth){$("btnConn").disabled=true;$("status").textContent="Web Bluetooth非対応：PC/AndroidはChrome・Edge、iPhoneはBluefyアプリで開いてください";}
+loadDefs();renderDefs();refreshColorSel();drawChart();
+</script>
+</body>
+</html>
