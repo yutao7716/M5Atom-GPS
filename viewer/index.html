@@ -66,6 +66,7 @@
   </label>
   <label><input type="checkbox" id="follow" checked> 最新に追従</label>
   <label title="これ未満の速度は停止とみなす">停止しきい値 <input id="still" type="number" step="0.1" min="0" max="5" style="width:56px"> km/h</label>
+  <button id="btnLive" class="pri" style="display:none" title="ログ表示を消して、リアルタイム受信に戻ります">📂 ログ表示中(ライブ停止) → ライブに戻る</button>
   <span id="rec" class="rec idle" title="Atom本体のボタン長押し(1秒)で記録開始/停止">REC: 未接続</span>
   <span id="status">未接続</span>
   <input type="file" id="fileLog" hidden>
@@ -260,6 +261,7 @@ function onBytes(dv){
       continue;}
     if(ln.startsWith("R,")){setRec(ln);continue;}
     if(ln.startsWith("L,")||ln.startsWith("X,")||ln.startsWith("D,BEGIN")){sdProto(ln);continue;}
+    if(S.hold)continue;   // ログ閲覧中はライブ受信(G/I/C/E)を無視
     if(ln.startsWith("G,")){const t=+ln.split(",")[1];
       if(isFinite(t)){ // 本体の再起動(時刻リセット)を検出したら旧データを破棄
         if(lastLiveT>0&&t<lastLiveT-2000){clearAll();$("status").textContent="本体の再起動を検出: 旧データを破棄しました";}
@@ -484,9 +486,11 @@ function download(name,text,type="text/plain"){
   const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
 const stamp=()=>new Date().toISOString().replace(/[:T]/g,"-").slice(0,19);
-function clearAll(){lastLiveT=0;S.gps=[];S.can=[];S.imu=[];S.events=[];S.raw=[];S.series={};S.cursor=null;fitted=false;routeLayer.clearLayers();evLayer.clearLayers();$("evList").innerHTML="";$("evCount").textContent="";extraKey="";if(map.hasLayer(marker))map.removeLayer(marker);drawChart();$("readout").innerHTML="";$("status").textContent="クリアしました";}
+function setHold(on){S.hold=on;$("btnLive").style.display=on?"":"none";}
+function clearAll(){setHold(false);lastLiveT=0;S.gps=[];S.can=[];S.imu=[];S.events=[];S.raw=[];S.series={};S.cursor=null;fitted=false;routeLayer.clearLayers();evLayer.clearLayers();$("evList").innerHTML="";$("evCount").textContent="";extraKey="";if(map.hasLayer(marker))map.removeLayer(marker);drawChart();$("readout").innerHTML="";$("status").textContent="クリアしました";}
 
 $("btnConn").onclick=connect;
+$("btnLive").onclick=()=>{clearAll();$("follow").checked=true;$("status").textContent="ライブ受信に戻りました";};
 $("btnDisc").onclick=()=>S.dev&&S.dev.gatt.disconnect();
 $("btnSendCfg").onclick=sendCfg;
 $("btnClear").onclick=()=>{if(confirm("表示中のデータを消去します。保存済みですか？"))clearAll();};
@@ -498,7 +502,7 @@ $("fileLog").onchange=async e=>{
   loadLogText(await f.text());e.target.value="";
 };
 function loadLogText(text){
-  clearAll();$("follow").checked=false;
+  clearAll();$("follow").checked=false;setHold(true);
   for(const ln of text.split(/\r?\n/))ingestLine(ln);
   const byT=(a,b)=>a.t-b.t;S.gps.sort(byT);S.can.sort(byT);S.imu.sort(byT);S.events.sort(byT);rebuildSeries();   // SDログは行順が前後することがあるため時刻で整列
   const [t0]=timeRange();S.cursor=t0;refreshColorSel();redrawRoute();drawChart();updateCursor();
