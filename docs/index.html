@@ -227,9 +227,12 @@ function finishDl(){
   const text=d.lines.join("\n")+"\n";
   const got=new TextEncoder().encode(text).length;
   const lack=d.size&&Math.abs(got-d.size)>2;   // 本体のファイルサイズと比較して欠落を検出
-  download(d.name,text);                       // PCへ保存
+  if(IS_IOS){ // 共有シートはユーザー操作が必要なので、保存ボタンを出す
+    const b=document.createElement("button");b.textContent="📥 "+d.name+" を保存(共有シート)";
+    b.onclick=()=>download(d.name,text);$("sdList").prepend(b);
+  }else download(d.name,text);                 // PCへ保存
   loadLogText(text);                           // そのまま表示
-  $("sdList").insertAdjacentHTML("afterbegin",`<div class="small">✔ ${d.name} を取得しました(${d.lines.length}行・ダウンロードフォルダに保存)${lack?` ⚠サイズ不一致(本体${d.size}B/受信${got}B)。欠落の可能性があるため再取得してください`:""}</div>`);
+  $("sdList").insertAdjacentHTML("afterbegin",`<div class="small">✔ ${d.name} を取得しました(${d.lines.length}行${IS_IOS?"・上の保存ボタンで端末に保存":"・ダウンロードフォルダに保存"})${lack?` ⚠サイズ不一致(本体${d.size}B/受信${got}B)。欠落の可能性があるため再取得してください`:""}</div>`);
 }
 function setRec(ln){ // R,ms,記録中,開始ms
   const p=ln.trim().split(",");const t=+p[1],on=+p[2]===1,st=+p[3];
@@ -472,7 +475,12 @@ function parseDbc(text){
 }
 
 // ================= ファイル入出力 =================
+const IS_IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
 function download(name,text,type="text/plain"){
+  if(IS_IOS&&navigator.canShare){ // iOSのBluefy/Safariはblobダウンロード不可 → 共有シート(「ファイルに保存」)を使う
+    try{const f=new File([text],name,{type});
+      if(navigator.canShare({files:[f]})){navigator.share({files:[f],title:name}).catch(e=>{if(e&&e.name!=="AbortError")alert("保存に失敗: "+e.message);});return;}}catch(_){}
+  }
   const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
 const stamp=()=>new Date().toISOString().replace(/[:T]/g,"-").slice(0,19);
