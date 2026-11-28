@@ -74,7 +74,8 @@
   <button id="btnDrive" disabled title="車に乗って走り出す少し前へ">🚗 走行開始へ</button>
   <label><input type="checkbox" id="follow" checked> 地図を追従</label>
   <span id="fname"></span>
-  <a class="lnk" href="index.html">← ライブビューアへ</a>
+  <button id="btnRefresh" style="display:none;margin-left:auto" title="ライブビューアの最新データを再読込">🔄 最新データ</button>
+  <a class="lnk" id="lnkLive" href="index.html">← ライブビューアへ</a>
   <input type="file" id="file" hidden>
 </header>
 <main>
@@ -561,6 +562,15 @@ $("follow").onchange=e=>{follow=e.target.checked;};
 document.addEventListener("dragover",e=>e.preventDefault());
 document.addEventListener("drop",e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)loadFile(f);});
 window.addEventListener("resize",()=>{if(!D)return;sizeTl();map.invalidateSize();update();});
+
+// ---- ライブビューアに埋め込まれている場合の連携 ----
+const EMBED=window.parent!==window;
+if(EMBED){
+  const a=$("lnkLive");a.textContent="← ライブビューアへ戻る";a.href="#";a.style.marginLeft="0";
+  a.onclick=e=>{e.preventDefault();setPlaying(false);parent.postMessage({type:"rp-close"},"*");};
+  $("btnRefresh").style.display="";$("btnRefresh").onclick=()=>parent.postMessage({type:"rp-refresh"},"*");
+  window.addEventListener("message",e=>{if(e.data&&e.data.type==="rp-load"&&e.data.text){const keep=D?tcur:0;loadText(e.data.text,e.data.name);if(keep)seek(keep);}});
+}
 requestAnimationFrame(loop);
 window.__R={seek,get D(){return D;},loadText,setPlaying};
 </script>

@@ -60,6 +60,7 @@
   <button id="btnConn" class="pri">BLE接続</button>
   <button id="btnDisc" disabled>切断</button>
   <button id="btnGoSd" class="onlymobile" title="SDカードのログ一覧へ移動">📁 SDログ</button>
+  <button id="btnRp" class="pri" title="現在のデータを走行リプレイで再生(BLE接続は維持されます)">🚗 走行リプレイ</button>
   <button id="btnLoadLog">ログ読込</button>
   <button id="btnSaveLog">ログ保存</button>
   <button id="btnCsv">CSV出力</button>
@@ -76,6 +77,7 @@
   <input type="file" id="fileDbc" hidden accept=".dbc">
   <input type="file" id="fileDefs" hidden accept=".json">
 </header>
+<iframe id="rpFrame" title="走行リプレイ" style="display:none;position:fixed;inset:0;width:100%;height:100%;border:0;z-index:5000;background:#0f172a"></iframe>
 <main>
   <div id="map"></div>
   <div id="chartWrap"><canvas id="chart"></canvas></div>
@@ -84,7 +86,10 @@
       <div id="legend"></div><div class="small" id="legendTxt"></div></div>
     <div class="card" id="sdCard"><h3>SDカードのログ <span class="small" id="sdMsg"></span></h3>
       <div class="row"><button id="btnSdList" disabled>一覧取得</button></div>
+      <div id="sdNote" class="small"></div>
       <div id="sdList" class="small">BLE接続後に「一覧取得」を押すと、本体のSDログをここから取り出せます(記録停止中のみ)。取得したログはPCに保存され、そのまま表示されます。</div></div>
+    <div class="card"><h3>保存済みログ <span class="small">(このブラウザ内・再取得不要)</span></h3>
+      <div id="savedList" class="small">まだありません。SDから取得したログは自動でここに保存されます。</div></div>
     <div class="card"><h3>イベント <span class="small" id="evCount"></span></h3>
       <div id="evList"></div><div class="small">Atomの画面(ボタン)を押すと記録されます。クリックでその時刻へ移動</div></div>
     <div class="card"><h3>その他のチャンネル(IMUなど)</h3><div id="extraList" class="small">データ受信後に表示されます</div></div>
@@ -193,7 +198,7 @@ let lastLiveT=0,lastRAt=0;
 let sdFiles=[];
 setInterval(()=>{ // 受信が5秒止まったら中断
   if(S.dl&&!S.dl.pending&&Date.now()-S.dl.last>5000){S.dl=null;$("sdMsg").textContent="";
-    $("sdList").insertAdjacentHTML("afterbegin",'<div class="small">⚠ 転送が途中で止まりました。接続を確認して再取得してください</div>');}
+    $("sdNote").innerHTML='<div class="small">⚠ 転送が途中で止まりました。接続を確認して再取得してください</div>';}
 },1000);
 function sdProto(ln){
   const p=ln.trim().split(",");
@@ -208,17 +213,50 @@ function sdProto(ln){
     S.dl={name:p[2],size:+p[3],bytes:0,lines:[],pkts:0,last:Date.now()};
   }
 }
+function fmtSize(n){return n>1048576?(n/1048576).toFixed(1)+" MB":Math.round(n/1024)+" KB";}
+function fmtTime(ms){const d=new Date(ms),z=x=>String(x).padStart(2,"0");return `${d.getMonth()+1}/${d.getDate()} ${z(d.getHours())}:${z(d.getMinutes())}`;}
 function renderSdList(){
   const el=$("sdList");el.innerHTML="";
   if(!sdFiles.length){el.textContent="ログがありません";return;}
   for(const f of sdFiles.slice().reverse()){
+    const sv=savedMap[f.name];
+    const ok=sv&&!sv.lack&&Math.abs(sv.bytes-f.size)<=2;   // 本体サイズと一致=保存済み
     const r=document.createElement("div");r.className="row";
-    const kb=f.size>1048576?(f.size/1048576).toFixed(1)+" MB":Math.round(f.size/1024)+" KB";
-    r.innerHTML=`<span style="flex:1">${f.name} <span class="small">${kb}</span></span>`;
-    const b=document.createElement("button");b.textContent="取得";
-    b.onclick=()=>requestDl(f.name);r.appendChild(b);el.appendChild(r);
+    r.innerHTML=`<span style="flex:1">${f.name} <span class="small">${fmtSize(f.size)}</span> ${ok?'<b style="color:#15803d">✔保存済み</b>':sv?'<b style="color:#b45309">△不完全/別内容</b>':""}</span>`;
+    if(ok){
+      const v=document.createElement("button");v.textContent="表示";v.onclick=()=>viewSaved(f.name);r.appendChild(v);
+      const p=document.createElement("button");p.className="pri";p.textContent="🚗リプレイ";p.onclick=()=>replaySaved(f.name);r.appendChild(p);
+      const b=document.createElement("button");b.textContent="再取得";b.title="SDから取り直す";b.onclick=()=>requestDl(f.name);r.appendChild(b);
+    }else{
+      const b=document.createElement("button");b.textContent="取得";b.onclick=()=>requestDl(f.name);r.appendChild(b);
+    }
+    el.appendChild(r);
   }
 }
+// ---- 取得済みログの保存(IndexedDB) ----
+let savedMap={};
+function idb(){return new Promise((res,rej)=>{const q=indexedDB.open("m5atom-logs",1);q.onupgradeneeded=()=>q.result.createObjectStore("logs",{keyPath:"name"});q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);});}
+async function idbDo(mode,fn){const db=await idb();return new Promise((res,rej)=>{const tx=db.transaction("logs",mode),st=tx.objectStore("logs"),r=fn(st);tx.oncomplete=()=>res(r&&r.result);tx.onerror=()=>rej(tx.error);});}
+async function refreshSaved(){
+  try{const all=await idbDo("readonly",st=>st.getAll());savedMap={};for(const r of all||[])savedMap[r.name]=r;}catch(e){console.warn("idb",e);savedMap={};}
+  renderSaved();if(sdFiles.length)renderSdList();
+}
+function renderSaved(){
+  const el=$("savedList"),list=Object.values(savedMap).sort((a,b)=>b.savedAt-a.savedAt);
+  if(!list.length){el.textContent="まだありません。SDから取得したログは自動でここに保存されます。";return;}
+  el.innerHTML="";
+  for(const r of list){
+    const row=document.createElement("div");row.className="row";
+    row.innerHTML=`<span style="flex:1">${r.name} <span class="small">${fmtSize(r.bytes)}・${fmtTime(r.savedAt)}保存${r.lack?" ⚠不完全":""}</span></span>`;
+    const mk=(t,fn,cls)=>{const b=document.createElement("button");b.textContent=t;if(cls)b.className=cls;b.onclick=fn;row.appendChild(b);};
+    mk("表示",()=>viewSaved(r.name));mk("🚗リプレイ",()=>replaySaved(r.name),"pri");
+    mk("端末へ保存",()=>download(r.name,r.text));
+    mk("削除",async()=>{if(!confirm(`${r.name} をこのブラウザの保存から削除します。\n(SDカード内のログは消えません)\nよろしいですか?`))return;await idbDo("readwrite",st=>st.delete(r.name));refreshSaved();});
+    el.appendChild(row);
+  }
+}
+function viewSaved(name){const r=savedMap[name];if(r){loadLogText(r.text);$("sdNote").innerHTML=`<div class="small">✔ ${name} を表示しました(保存済みデータ)</div>`;}}
+function replaySaved(name){const r=savedMap[name];if(r)openReplay({text:r.text,name:r.name});}
 async function sdCmd(txt){if(!S.rxChar)return;await S.rxChar.writeValue(new TextEncoder().encode(txt+"\n"));}
 async function requestDl(name){
   if(S.dl)return;
@@ -229,14 +267,17 @@ async function requestDl(name){
 function finishDl(){
   const d=S.dl;S.dl=null;$("sdMsg").textContent="";
   const text=d.lines.join("\n")+"\n";
-  const got=new TextEncoder().encode(text).length;
-  const lack=d.size&&Math.abs(got-d.size)>2;   // 本体のファイルサイズと比較して欠落を検出
+  const bytes=new TextEncoder().encode(text).length;
+  const lack=!!(d.size&&Math.abs(bytes-d.size)>2);   // 本体のファイルサイズと比較して欠落を検出
+  const note=$("sdNote");note.innerHTML="";
   if(IS_IOS){ // 共有シートはユーザー操作が必要なので、保存ボタンを出す
-    const b=document.createElement("button");b.textContent="📥 "+d.name+" を保存(共有シート)";
-    b.onclick=()=>download(d.name,text);$("sdList").prepend(b);
+    const b=document.createElement("button");b.textContent="📥 "+d.name+" を端末に保存(共有シート)";
+    b.onclick=()=>download(d.name,text);note.appendChild(b);
   }else download(d.name,text);                 // PCへ保存
   loadLogText(text);                           // そのまま表示
-  $("sdList").insertAdjacentHTML("afterbegin",`<div class="small">✔ ${d.name} を取得しました(${d.lines.length}行${IS_IOS?"・上の保存ボタンで端末に保存":"・ダウンロードフォルダに保存"})${lack?` ⚠サイズ不一致(本体${d.size}B/受信${got}B)。欠落の可能性があるため再取得してください`:""}</div>`);
+  note.insertAdjacentHTML("beforeend",`<div class="small">✔ ${d.name} を取得しました(${d.lines.length}行)。このブラウザにも保存済み${IS_IOS?"・上のボタンで端末にも保存できます":"・ダウンロードフォルダにも保存"}${lack?` ⚠サイズ不一致(本体${d.size}B/受信${bytes}B)。欠落の可能性があるため再取得してください`:""}</div>`);
+  idbDo("readwrite",st=>st.put({name:d.name,bytes,lack,savedAt:Date.now(),text})).then(refreshSaved).catch(e=>{console.warn("idb put",e);note.insertAdjacentHTML("beforeend",'<div class="small">⚠ ブラウザ内への保存に失敗しました</div>');});
+  try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist();}catch(e){}
 }
 function setRec(ln){ // R,ms,記録中,開始ms
   const p=ln.trim().split(",");const t=+p[1],on=+p[2]===1,st=+p[3];
@@ -498,6 +539,7 @@ $("btnDisc").onclick=()=>S.dev&&S.dev.gatt.disconnect();
 $("btnSendCfg").onclick=sendCfg;
 $("btnClear").onclick=()=>{if(confirm("表示中のデータを消去します。保存済みですか？"))clearAll();};
 $("btnSaveLog").onclick=()=>download(`m5atom-${stamp()}.log`,S.raw.join("\n")+"\n");
+refreshSaved();
 $("btnGoSd").onclick=()=>$("sdCard").scrollIntoView({behavior:"smooth",block:"start"});
 $("btnSdList").onclick=async()=>{sdFiles=[];$("sdList").textContent="一覧取得中…";try{await sdCmd("L");}catch(e){$("sdList").textContent="失敗: "+e.message;}};
 $("btnLoadLog").onclick=()=>$("fileLog").click();
@@ -513,6 +555,23 @@ function loadLogText(text){
   const _im=S.imu.length>1?(S.imu.length-1)/((S.imu[S.imu.length-1].t-S.imu[0].t)/1000):0;
   $("status").textContent=`読込: GPS ${S.gps.length}点 / CAN ${S.can.length}フレーム / IMU ${S.imu.length}点(${_im.toFixed(1)}Hz)`;
 }
+
+// ---- 走行リプレイ(同一ページ内で切替。BLE接続・ライブ受信は維持) ----
+function openReplay(opt){
+  const f=$("rpFrame");
+  const text=opt&&opt.text?opt.text:(S.raw.length?S.raw.join("\n")+"\n":"");
+  const name=opt&&opt.name?opt.name:(text?"現在のデータ":"");
+  const send=()=>{if(!text)return;try{f.contentWindow.postMessage({type:"rp-load",text,name},"*");}catch(e){}};
+  f.style.display="block";document.body.style.overflow="hidden";
+  if(!f.src){f.onload=send;f.src="replay.html?embed=1";}else send();
+}
+function closeReplay(){$("rpFrame").style.display="none";document.body.style.overflow="";map.invalidateSize();}
+$("btnRp").onclick=()=>openReplay();
+window.addEventListener("message",e=>{
+  if(e.source!==$("rpFrame").contentWindow)return;
+  if(e.data&&e.data.type==="rp-close")closeReplay();
+  if(e.data&&e.data.type==="rp-refresh")openReplay();
+});
 $("btnCsv").onclick=()=>{
   const names=plotted();const rows=["t_ms,lat,lon,"+names.map(n=>`"${n}"`).join(",")];
   for(const g of S.gps)rows.push([g.t,g.lat,g.lon,...names.map(n=>{const v=valueAt(n,g.t);return v==null?"":v;})].join(","));
